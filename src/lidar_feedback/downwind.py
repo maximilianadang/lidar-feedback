@@ -1,0 +1,110 @@
+"""A near-to-far scan that follows the live wind bearing at the outlet."""
+
+from __future__ import annotations
+
+import math
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic
+
+from .scan import Vector, WindReading, _baseline_axes, _downwind, _finite, _pointing, _validate_site
+from .thies import _validate_serial, stream_thies_wind
+
+DEFAULT_READER = Path(__file__).resolve().parents[2] / ".deps/data_stream/thies3d_reader.py"
+
+
+@dataclass(frozen=True, slots=True)
+class DownwindScanConfig:
+    source_enu_m: Vector
+    lidar_enu_m: Vector
+    baseline_azimuth_deg: float
+    baseline_elevation_deg: float
+    near_m: float
+    far_m: float
+    wind_port: str
+    baseline_roll_deg: float = 0.0
+    wind_baud: int = 9600
+    wind_north_deg: float = 0.0
+    max_wind_age_s: float = 2.0
+    wind_reader: str = str(DEFAULT_READER)
+
+    def __post_init__(self) -> None:
+        _validate_site(self)
+        _finite("near_m", self.near_m)
+        _finite("far_m", self.far_m)
+        if not 0 <= self.near_m < self.far_m:
+            raise ValueError("require 0 <= near_m < far_m")
+        if not isinstance(self.wind_port, str) or not self.wind_port:
+            raise ValueError("wind_port must be a serial device path")
+        if not isinstance(self.wind_reader, str) or not self.wind_reader:
+            raise ValueError("wind_reader must be a Thies reader script path")
+        _validate_serial(self.wind_baud, self.wind_north_deg)
+        _finite("max_wind_age_s", self.max_wind_age_s)
+        if self.max_wind_age_s <= 0:
+            raise ValueError("max_wind_age_s must be positive")
+
+
+class DownwindSweep:
+    """Convert elapsed sweep time and the latest wind into baseline-frame targets."""
+
+    def __init__(self, config: DownwindScanConfig, durations, latest, log=None):
+        if not durations or any(not math.isfinite(value) or value <= 0 for value in durations):
+            raise ValueError("downwind sweep requires positive CSV segment durations")
+        total_s = sum(durations)
+        self.config = config
+        self.axes = _baseline_axes(config)
+        self.approach_s = durations[0] if len(durations) > 1 else 0.0
+        self.sweep_s = total_s - self.approach_s
+        if not math.isfinite(total_s) or self.sweep_s <= 0:
+            raise ValueError("CSV timing must allow a finite near-to-far sweep")
+        self.latest = latest
+        self.log = log
+        self.last_wind_at = None
+        self.last_azimuth = None
+
+    def position(self, elapsed_s: float, wind: WindReading) -> Vector:
+        fraction = min(1.0, max(0.0, (elapsed_s - self.approach_s) / self.sweep_s))
+        distance = self.config.near_m + fraction * (self.config.far_m - self.config.near_m)
+        east, north, up = self.config.source_enu_m
+        downwind_east, downwind_north = _downwind(wind)
+        return east + distance * downwind_east, north + distance * downwind_north, up
+
+    def __call__(self, elapsed_s: float, origin: tuple[float, float]) -> tuple[float, float]:
+        sample = self.latest()
+        if sample is None or monotonic() - sample.received_at > self.config.max_wind_age_s:
+            raise RuntimeError("No recent usable wind reading for downwind sweep")
+        if self.log and sample.received_at != self.last_wind_at:
+            self.log("wind", received_monotonic_s=sample.received_at,
+                     speed_m_s=sample.reading.speed_m_s, wind_from_deg=sample.reading.wind_from_deg)
+        self.last_wind_at = sample.received_at
+        position = self.position(elapsed_s, sample.reading)
+        azimuth, elevation, _ = _pointing(position, self.config.lidar_enu_m, self.axes)
+        if elapsed_s < self.approach_s:
+            if abs(azimuth - origin[0]) >= 180:
+                raise ValueError("the downwind approach crosses the mount's ±180 degree azimuth seam")
+            fraction = elapsed_s / self.approach_s
+            azimuth = origin[0] + fraction * (azimuth - origin[0])
+            elevation = origin[1] + fraction * (elevation - origin[1])
+        previous = origin[0] if self.last_azimuth is None else self.last_azimuth
+        if abs(azimuth - previous) >= 180:
+            raise ValueError("the downwind sweep crosses the mount's ±180 degree azimuth seam")
+        self.last_azimuth = azimuth
+        return azimuth, elevation
+
+
+@contextmanager
+def wind_targets(config: DownwindScanConfig, durations, cancel, log=None):
+    """Wait for fresh wind before allowing the sweep to arm."""
+    with stream_thies_wind(Path(config.wind_reader), config.wind_port,
+                           config.wind_baud, config.wind_north_deg) as latest:
+        deadline = monotonic() + 5.0
+        while not cancel.is_set():
+            sample = latest()
+            if sample is not None and monotonic() - sample.received_at <= config.max_wind_age_s:
+                yield DownwindSweep(config, durations, latest, log)
+                return
+            if monotonic() >= deadline:
+                raise RuntimeError("No usable wind reading received before the downwind sweep")
+            cancel.wait(0.05)
+        raise InterruptedError("Downwind sweep canceled before start")

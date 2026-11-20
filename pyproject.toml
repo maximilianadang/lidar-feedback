@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lidar-feedback"
+version = "0.1.0"
+description = "Plan a LiDAR sweep across a wind-aligned plume cross-section"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+lidar-feedback = "lidar_feedback.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

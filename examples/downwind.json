@@ -1,0 +1,10 @@
+{
+  "source_enu_m": [0, 20, 1.5],
+  "lidar_enu_m": [0, 0, 1.5],
+  "baseline_azimuth_deg": 26.565,
+  "baseline_elevation_deg": 0,
+  "near_m": 5,
+  "far_m": 15,
+  "wind_port": "/dev/ttyUSB0",
+  "wind_north_deg": 0
+}

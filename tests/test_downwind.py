@@ -1,0 +1,57 @@
+import math
+import unittest
+from threading import Event
+from unittest.mock import patch
+
+from lidar_feedback import WindReading
+from lidar_feedback.downwind import DownwindScanConfig, DownwindSweep
+from lidar_feedback.thies import WindSample, _telegrams
+
+
+class DownwindTests(unittest.TestCase):
+    def setUp(self):
+        self.config = DownwindScanConfig((0, 20, 2), (0, 0, 2), 0, 0, 5, 15, "/dev/test")
+
+    def assertPoint(self, position, east, north):
+        self.assertAlmostEqual(position[0], east)
+        self.assertAlmostEqual(position[1], north)
+        self.assertEqual(position[2], 2)
+
+    def test_existing_schedule_advances_from_near_to_far_while_line_pivots(self):
+        sweep = DownwindSweep(self.config, [5, 2, 3], lambda: None)
+        west = WindReading(4, 270)
+        south = WindReading(2, 180)
+        self.assertPoint(sweep.position(5, west), 5, 20)
+        self.assertPoint(sweep.position(7.5, west), 10, 20)
+        self.assertPoint(sweep.position(7.5, south), 0, 30)
+        self.assertPoint(sweep.position(10, south), 0, 35)
+
+    def test_one_csv_row_uses_whole_duration_for_traverse(self):
+        sweep = DownwindSweep(self.config, [10], lambda: None)
+        west = WindReading(4, 270)
+        self.assertPoint(sweep.position(0, west), 5, 20)
+        self.assertPoint(sweep.position(10, west), 15, 20)
+
+    def test_live_targets_start_from_mount_and_use_latest_bearing(self):
+        wind = WindSample(100, WindReading(4, 270))
+        sweep = DownwindSweep(self.config, [5, 5], lambda: wind)
+        with patch("lidar_feedback.downwind.monotonic", return_value=100.1):
+            self.assertEqual(sweep(0, (-10, 0)), (-10, 0))
+            self.assertAlmostEqual(sweep(7.5, (-10, 0))[0], math.degrees(math.atan2(10, 20)))
+            wind = WindSample(100.1, WindReading(2, 180))
+            self.assertAlmostEqual(sweep(7.5, (-10, 0))[0], 0)
+        with patch("lidar_feedback.downwind.monotonic", return_value=103):
+            with self.assertRaisesRegex(RuntimeError, "No recent usable wind"):
+                sweep(8, (-10, 0))
+
+    def test_consecutive_serial_frames_keep_the_next_start_byte(self):
+        stop = Event()
+
+        class Serial:
+            in_waiting = 12
+
+            def read(self, _):
+                stop.set()
+                return b"\x02first\x03\x02second\x03"
+
+        self.assertEqual(list(_telegrams(Serial(), stop)), [b"first", b"second"])
