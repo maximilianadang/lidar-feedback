@@ -27,7 +27,7 @@ class Observation:
         self.recorded_range_m = len(self.ranges) * GATE_M
         self.x_edges = np.linspace(-0.65 * cfg.width_m, 0.65 * cfg.width_m, 49)
         self.z_edges = np.linspace(
-            -0.85 * cfg.height_span_m if scan.track else -min(cfg.height_m, 0.85 * cfg.height_span_m),
+            -0.85 * cfg.height_span_m if scan.track else -min(scan.center[2], 0.85 * cfg.height_span_m),
             0.85 * cfg.height_span_m,
             37,
         )

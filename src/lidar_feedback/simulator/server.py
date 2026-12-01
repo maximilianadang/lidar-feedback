@@ -60,12 +60,14 @@ class Session:
             return sim.frame()
 
 
-def serve(cfg, root, port):
+def create_server(cfg, root, port, *, capture=None):
     sessions = OrderedDict()
     lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
+            if capture is not None:
+                return
             if hasattr(self, "path") and self.path.startswith("/api/runs/") and "200" in args:
                 return
             super().log_message(fmt, *args)
@@ -100,6 +102,7 @@ def serve(cfg, root, port):
                     "estimator": {key: tracker.label for key, tracker in TRACKERS.items()},
                     "scan_policy": {key: policy.label for key, policy in POLICIES.items()},
                     "measurement_source": MEASUREMENT_SOURCES,
+                    "capture": capture is not None,
                     "crosswind_policies": [key for key, policy in POLICIES.items() if policy.crosswind_offset],
                 })
             paths = route.strip("/").split("/")
@@ -120,11 +123,20 @@ def serve(cfg, root, port):
                 if origin and urlsplit(origin).netloc != self.headers.get("Host"):
                     return self.reply(403, {"error": "Request must originate from the simulator."})
                 length = int(self.headers.get("Content-Length", "0"))
+                if capture is not None and route == "/api/capture/frame":
+                    if self.headers.get("Content-Type") != "image/png" or not 0 < length <= 4_000_000:
+                        raise ValueError("Expected a PNG preview frame.")
+                    capture.add_frame(float(self.headers.get("X-Frame-Time", "nan")), self.rfile.read(length))
+                    return self.reply(200, {})
                 if not 0 < length <= 256_000:
                     raise ValueError("Invalid request size.")
                 data = json.loads(self.rfile.read(length))
                 if not isinstance(data, dict):
                     raise TypeError("Expected a JSON object.")
+                if capture is not None and route == "/api/capture/finish":
+                    self.reply(200, {})
+                    capture.finish(data.get("error"))
+                    return
                 if route == "/api/runs":
                     session = Session(Experiment(**data), root)
                     with lock:
@@ -156,8 +168,13 @@ def serve(cfg, root, port):
             except OSError as exc:
                 self.reply(500, {"error": f"Could not save the run: {exc}"})
 
-    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
-        print(f"Plume scan simulator   http://127.0.0.1:{server.server_port}/", flush=True)
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+def serve(cfg, root, port):
+    with create_server(cfg, root, port) as server:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        print(f"Plume scan simulator   {url}", flush=True)
         print(f"Completed runs         {root.resolve()}", flush=True)
         try:
             server.serve_forever()

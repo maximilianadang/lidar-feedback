@@ -81,6 +81,27 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(float(rows[1][2]), 20)
         self.assertEqual(readings.readline(), "unused\n")
 
+    def test_cli_aims_at_a_cross_section_relative_to_the_outlet_range(self):
+        range_config = CONFIG_PATH.with_name("cross-section-range.json")
+        readings = io.StringIO('{"speed_m_s": 3.2, "wind_from_deg": 270}\n')
+        output = io.StringIO()
+        with patch("sys.stdin", readings), redirect_stdout(output):
+            self.assertEqual(main([str(range_config)]), 0)
+
+        rows = list(csv.reader(io.StringIO(output.getvalue())))
+        center_azimuth, center_elevation, _ = map(float, rows[8])
+        self.assertAlmostEqual(center_azimuth, math.degrees(math.atan2(10, 20)))
+        self.assertAlmostEqual(center_elevation, 0)
+
+    def test_outlet_range_requires_positive_range_and_unambiguous_geometry(self):
+        fields = json.loads(CONFIG_PATH.with_name("cross-section-range.json").read_text())
+        for overrides in (
+            {"outlet_range_m": 0}, {"outlet_range_m": "20"},
+            {"baseline_azimuth_deg": 0}, {"baseline_elevation_deg": 90},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, "outlet_range_m"):
+                ScanConfig(**(fields | overrides))
+
     def test_calm_reading_produces_no_path(self):
         reading = io.StringIO('{"speed_m_s": 0, "wind_from_deg": 270}\n')
         output, errors = io.StringIO(), io.StringIO()

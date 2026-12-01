@@ -28,11 +28,25 @@ def _bearing(name: str, value: float) -> None:
 
 
 def _validate_site(config) -> None:
-    for name in ("source_enu_m", "lidar_enu_m"):
-        object.__setattr__(config, name, _coordinates(name, getattr(config, name)))
-    _bearing("baseline_azimuth_deg", config.baseline_azimuth_deg)
-    _finite("baseline_elevation_deg", config.baseline_elevation_deg)
-    if not -90 <= config.baseline_elevation_deg <= 90:
+    elevation = config.baseline_elevation_deg
+    if config.outlet_range_m is None:
+        for name in ("source_enu_m", "lidar_enu_m"):
+            object.__setattr__(config, name, _coordinates(name, getattr(config, name)))
+        _bearing("baseline_azimuth_deg", config.baseline_azimuth_deg)
+        _finite("baseline_elevation_deg", elevation)
+    else:
+        _finite("outlet_range_m", config.outlet_range_m)
+        if config.outlet_range_m <= 0:
+            raise ValueError("outlet_range_m must be positive")
+        if any(value is not None for value in (
+            config.source_enu_m, config.lidar_enu_m, config.baseline_azimuth_deg,
+        )):
+            raise ValueError("outlet_range_m cannot be combined with ENU positions or baseline_azimuth_deg")
+        elevation = 0.0 if elevation is None else elevation
+        _finite("baseline_elevation_deg", elevation)
+        if abs(elevation) == 90:
+            raise ValueError("outlet_range_m requires a zero beam with a horizontal heading")
+    if not -90 <= elevation <= 90:
         raise ValueError("baseline_elevation_deg must be between -90 and 90 degrees")
     _finite("baseline_roll_deg", config.baseline_roll_deg)
 
@@ -51,17 +65,18 @@ class WindReading:
 
 @dataclass(frozen=True, slots=True)
 class ScanConfig:
-    source_enu_m: Vector
-    lidar_enu_m: Vector
-    baseline_azimuth_deg: float
-    baseline_elevation_deg: float
-    downwind_m: float
-    width_m: float
-    height_offsets_m: tuple[float, ...]
-    samples_per_row: int
-    approach_duration_s: float
-    segment_duration_s: float
+    source_enu_m: Vector | None = None
+    lidar_enu_m: Vector | None = None
+    baseline_azimuth_deg: float | None = None
+    baseline_elevation_deg: float | None = None
+    downwind_m: float | None = None
+    width_m: float | None = None
+    height_offsets_m: tuple[float, ...] | None = None
+    samples_per_row: int | None = None
+    approach_duration_s: float | None = None
+    segment_duration_s: float | None = None
     baseline_roll_deg: float = 0.0
+    outlet_range_m: float | None = None
 
     def __post_init__(self) -> None:
         _validate_site(self)
@@ -90,8 +105,8 @@ class Waypoint:
 
 
 def _baseline_axes(config) -> tuple[Vector, Vector, Vector]:
-    az = math.radians(config.baseline_azimuth_deg)
-    el = math.radians(config.baseline_elevation_deg)
+    az = math.radians(config.baseline_azimuth_deg or 0.0)
+    el = math.radians(config.baseline_elevation_deg or 0.0)
     roll = math.radians(config.baseline_roll_deg)
     sin_az, cos_az = math.sin(az), math.cos(az)
     sin_el, cos_el = math.sin(el), math.cos(el)
@@ -102,6 +117,15 @@ def _baseline_axes(config) -> tuple[Vector, Vector, Vector]:
     right = tuple(r * cos_roll - u * sin_roll for r, u in zip(level_right, level_up))
     up = tuple(u * cos_roll + r * sin_roll for r, u in zip(level_right, level_up))
     return front, right, up
+
+
+def _site_geometry(config):
+    axes = _baseline_axes(config)
+    if config.outlet_range_m is None:
+        return config.source_enu_m, config.lidar_enu_m, axes
+    # The horizontal projection of zero defines local north, with gravity defining up.
+    outlet = tuple(config.outlet_range_m * component for component in axes[0])
+    return outlet, (0.0, 0.0, 0.0), axes
 
 
 def _pointing(position: Vector, lidar: Vector, axes) -> tuple[float, float, float]:
@@ -124,10 +148,9 @@ def plan_scan(config: ScanConfig, wind: WindReading) -> tuple[Waypoint, ...]:
     downwind_east, downwind_north = _downwind(wind)
     # Right-hand side when looking downwind.
     crosswind_east, crosswind_north = downwind_north, -downwind_east
-    source_east, source_north, source_up = config.source_enu_m
+    (source_east, source_north, source_up), lidar, axes = _site_geometry(config)
     center_east = source_east + config.downwind_m * downwind_east
     center_north = source_north + config.downwind_m * downwind_north
-    axes = _baseline_axes(config)
     waypoints = []
     last_column = config.samples_per_row - 1
     for row, height in enumerate(config.height_offsets_m):
@@ -139,7 +162,7 @@ def plan_scan(config: ScanConfig, wind: WindReading) -> tuple[Waypoint, ...]:
                 center_north + crosswind_m * crosswind_north,
                 source_up + height,
             )
-            azimuth, elevation, range_m = _pointing(position, config.lidar_enu_m, axes)
+            azimuth, elevation, range_m = _pointing(position, lidar, axes)
             if waypoints and abs(azimuth - waypoints[-1].azimuth_deg) >= 180:
                 raise ValueError("the scan crosses the mount's ±180 degree azimuth seam")
             duration = config.segment_duration_s if waypoints else config.approach_duration_s

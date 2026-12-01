@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .config import GATE_M, LIGHT_M_S, PERIOD, Experiment
+from .config import GATE_M, LIGHT_M_S, Experiment
 from .observation import gaussian_range_kernel
 
 
@@ -114,5 +114,5 @@ def replay_photon_counts(sim, budget, rng):
     receiver.expose(sim.plume.airborne, sim.plume.mass_mg, sim.ray, 0)
     while not sim.done:
         sim.advance()
-        receiver.expose(sim.plume.airborne, sim.plume.mass_mg, sim.ray, PERIOD)
+        receiver.expose(sim.plume.airborne, sim.plume.mass_mg, sim.ray, sim.period)
     return receiver.arrays()

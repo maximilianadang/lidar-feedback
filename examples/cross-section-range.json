@@ -1,0 +1,9 @@
+{
+  "outlet_range_m": 20,
+  "downwind_m": 10,
+  "width_m": 6,
+  "height_offsets_m": [-0.5, 0, 0.5],
+  "samples_per_row": 5,
+  "approach_duration_s": 20,
+  "segment_duration_s": 5
+}

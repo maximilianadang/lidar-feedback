@@ -15,7 +15,7 @@ from matplotlib.figure import Figure
 
 from .config import GATE_M
 from .model import Sample
-from .mount import ASTROMOUNT_REV, PERIOD
+from .mount import ASTROMOUNT_REV
 
 FIGURES = {
     "section.png": "Plume cross-section",
@@ -37,7 +37,7 @@ def _plot(sim, directory, measured, waterfall, centers, centroids, covariances):
     obs = sim.obs
     times = np.array([s.time_s for s in sim.samples])
     extent = sim.metadata()["extent"]
-    truth = obs.truth_integral / max(sim.t, PERIOD)
+    truth = obs.truth_integral / max(sim.t, sim.period)
     cmap = colormaps["viridis"].with_extremes(bad="#e2e6e8")
     vmax = max(np.max(truth), np.max(measured, where=np.isfinite(measured), initial=0), 1e-9)
     fig = _figure((10, 4.5))
@@ -78,7 +78,7 @@ def _plot(sim, directory, measured, waterfall, centers, centroids, covariances):
     if signal_gates.size:
         count = max(count, int(signal_gates[-1]) + 1)
     if len(waterfall):
-        start, end = (0, times[-1]) if photons else (-0.5 * PERIOD, times[-1] + 0.5 * PERIOD)
+        start, end = (0, times[-1]) if photons else (-0.5 * sim.period, times[-1] + 0.5 * sim.period)
         im = ax.imshow(waterfall[:, :count].T, extent=[start, end, 0, count * GATE_M],
                        origin="lower", aspect="auto", interpolation="nearest", cmap="magma",
                        vmin=0, vmax=max(1e-9, float(peak_by_gate[:count].max())))
@@ -206,7 +206,7 @@ def save_run(sim, destination: Path):
             photon_fields = {
                 "raw_counts": waterfall,
                 "expected_dust_counts": expected,
-                "background_counts_per_bin": receiver.budget.background(sim.cfg.pulse_rate_hz * PERIOD),
+                "background_counts_per_bin": receiver.budget.background(sim.cfg.pulse_rate_hz * sim.period),
                 "photon_exposure_edges_s": [s.time_s for s in sim.samples],
             }
         centers = np.array([(s.section_east_m, s.section_north_m, s.section_up_m) for s in sim.samples])
@@ -220,7 +220,7 @@ def save_run(sim, destination: Path):
             "scheduled_sweep_s": sim.scan.duration,
             "mount_end_s": sim.mount_end,
             "mount_state": sim.mount_state,
-            "sample_period_s": PERIOD,
+            "sample_period_s": sim.period,
             "sample_count": len(sim.samples),
             "max_pointing_error_deg": max(s.angular_error_deg for s in sim.samples),
             "emitted_mg": final.emitted_mg,
@@ -306,7 +306,7 @@ def save_run(sim, destination: Path):
             airborne_centroid_enu_m=centroids,
             centroid_covariance_enu_m2=covariances,
             crosswind_unit_enu=sim.scan.cross,
-            slab_mean_mg_m3=obs.truth_integral / max(sim.t, PERIOD),
+            slab_mean_mg_m3=obs.truth_integral / max(sim.t, sim.period),
             sampled_mean_mg_m3=measured,
             samples_per_cell=obs.sample_count,
             **photon_fields,

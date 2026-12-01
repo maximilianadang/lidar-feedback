@@ -1,0 +1,6 @@
+{
+  "outlet_range_m": 20,
+  "far_m": 15,
+  "wind_port": "/dev/ttyUSB0",
+  "wind_north_deg": 0
+}

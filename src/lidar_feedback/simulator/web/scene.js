@@ -37,6 +37,35 @@ function line(group, points, color, dashed = false, opacity = 1) {
   return item;
 }
 
+function groundGrid(size) {
+  const grid = new THREE.GridHelper(size, Math.min(80, size), 0x465e65, 0x2c434c);
+  const positions = grid.geometry.getAttribute("position");
+  const colors = grid.geometry.getAttribute("color");
+  const vertices = [];
+  const rgb = [];
+  const start = new THREE.Vector3();
+  const end = new THREE.Vector3();
+  const point = new THREE.Vector3();
+
+  // Short segments avoid clipping artifacts from long grid lines in software WebGL.
+  const segmentsPerLine = 8;
+  for (let i = 0; i < positions.count; i += 2) {
+    start.fromBufferAttribute(positions, i);
+    end.fromBufferAttribute(positions, i + 1);
+    const color = [colors.getX(i), colors.getY(i), colors.getZ(i)];
+    for (let j = 0; j < segmentsPerLine; j++) {
+      vertices.push(
+        ...point.lerpVectors(start, end, j / segmentsPerLine).toArray(),
+        ...point.lerpVectors(start, end, (j + 1) / segmentsPerLine).toArray()
+      );
+      rgb.push(...color, ...color);
+    }
+  }
+  grid.geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+  grid.geometry.setAttribute("color", new THREE.Float32BufferAttribute(rgb, 3));
+  return grid;
+}
+
 function dustTexture() {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 32;
@@ -54,9 +83,14 @@ export class Field {
   constructor(stage) {
     this.stage = stage;
     this.top = false;
+    const canvas = document.createElement("canvas");
+    canvas.addEventListener("webglcontextcreationerror", (event) => {
+      this.rendererError = event.statusMessage;
+    }, { once: true });
     try {
-      this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-    } catch {
+      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+    } catch (error) {
+      this.rendererError ||= error.message;
       this.canvas = document.createElement("canvas");
       stage.prepend(this.canvas);
       document.querySelector("#orbit").disabled = true;
@@ -81,12 +115,7 @@ export class Field {
       this.autoFrame = false;
     });
     this.sprite = dustTexture();
-    new ResizeObserver(() => {
-      this.renderer.setSize(stage.clientWidth, stage.clientHeight, false);
-      this.camera.aspect = stage.clientWidth / Math.max(1, stage.clientHeight);
-      this.camera.updateProjectionMatrix();
-      if (this.meta) this.fit();
-    }).observe(stage);
+    new ResizeObserver(() => this.resize()).observe(stage);
     this.renderer.setAnimationLoop(() => {
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
@@ -99,16 +128,36 @@ export class Field {
     });
   }
 
+  resize() {
+    if (!this.renderer) return;
+    const { clientWidth, clientHeight } = this.stage;
+    this.renderer.setSize(clientWidth, clientHeight, false);
+    this.camera.aspect = clientWidth / Math.max(1, clientHeight);
+    this.camera.updateProjectionMatrix();
+    if (this.meta) this.fit();
+  }
+
+  captureFrame() {
+    if (!this.renderer) throw new Error("WebGL initialization failed. " + this.rendererError);
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    return new Promise((resolve, reject) => this.renderer.domElement.toBlob(
+      blob => blob ? resolve(blob) : reject(new Error("The browser could not capture a viewer frame.")),
+      "image/png"
+    ));
+  }
+
   setup(meta) {
     this.meta = meta;
     this.frame = null;
     const cfg = meta.config;
     const following = cfg.mode === "follow";
+    this.hasOutlet = !(cfg.field_preview && cfg.mode === "csv" && cfg.separation_m === 0);
     const wind = xyz(cfg.wind_enu_m_s);
     const showPath = !following && meta.path.length > 1;
     document.querySelector("#wind-key").hidden = !this.renderer || !wind.lengthSq();
     document.querySelector("#path-key").hidden = !this.renderer || !showPath;
-    document.querySelector("#field-hit-key").hidden = !this.renderer;
+    document.querySelector("#field-hit-key").hidden = !this.renderer || !this.hasOutlet;
     this.span = Math.max(
       7,
       cfg.separation_m,
@@ -139,12 +188,12 @@ export class Field {
       center,
       new THREE.Vector3(lidar.x, 0, lidar.z),
       new THREE.Vector3(source.x, 0, source.z),
-      ...(following ? [] : [...meta.path.map(xyz), xyz(add(meta.source, meta.normal, cfg.section_m * 1.8))])
+      ...(following || !this.hasOutlet ? [] :
+        [...meta.path.map(xyz), xyz(add(meta.source, meta.normal, cfg.section_m * 1.8))])
     ];
     this.focus = new THREE.Box3().setFromPoints(this.framePoints).getCenter(new THREE.Vector3());
     this.scene.fog = new THREE.FogExp2(0x132c36, 0.08 / this.span);
-    const size = Math.ceil(this.span * 3);
-    const grid = new THREE.GridHelper(size, Math.min(80, size), 0x465e65, 0x2c434c);
+    const grid = groundGrid(Math.ceil(this.span * 3));
     grid.position.copy(this.focus).y = -0.02;
     world.add(grid);
     const base = Math.min(cfg.height_m * 0.7, cfg.height_m - Math.min(0.35, cfg.height_m * 0.3));
@@ -164,13 +213,15 @@ export class Field {
     mesh(this.upper, new THREE.BoxGeometry(0.46, 0.29, 0.23), 0xc3d8d6, new THREE.Vector3(-0.24, 0, 0));
     segment(this.upper, new THREE.Vector3(-0.12, 0, 0), new THREE.Vector3(0, 0, 0), 0.105, 0x23484a);
     segment(this.upper, new THREE.Vector3(-0.005, 0, 0), new THREE.Vector3(0.007, 0, 0), 0.077, 0x67edba);
-    const exit = xyz(cfg.outlet_velocity_enu_m_s);
-    if (!exit.lengthSq()) exit.copy(xyz(meta.normal));
-    exit.normalize();
-    const rear = source.clone().addScaledVector(exit, -0.45);
-    mesh(world, new THREE.BoxGeometry(0.75, base, 0.7), 0xb9885d, new THREE.Vector3(rear.x, base / 2, rear.z));
-    segment(world, new THREE.Vector3(rear.x, base, rear.z), rear, 0.1, 0xa98769);
-    segment(world, rear, source, cfg.outlet_radius_m, 0xe1ac6c);
+    if (this.hasOutlet) {
+      const exit = xyz(cfg.outlet_velocity_enu_m_s);
+      if (!exit.lengthSq()) exit.copy(xyz(meta.normal));
+      exit.normalize();
+      const rear = source.clone().addScaledVector(exit, -0.45);
+      mesh(world, new THREE.BoxGeometry(0.75, base, 0.7), 0xb9885d, new THREE.Vector3(rear.x, base / 2, rear.z));
+      segment(world, new THREE.Vector3(rear.x, base, rear.z), rear, 0.1, 0xa98769);
+      segment(world, rear, source, cfg.outlet_radius_m, 0xe1ac6c);
+    }
     if (wind.lengthSq())
       world.add(
         new THREE.ArrowHelper(
@@ -184,6 +235,7 @@ export class Field {
       );
     const [x0, x1, z0, z1] = meta.extent;
     this.section = new THREE.Group();
+    this.section.visible = this.hasOutlet;
     this.section.position.copy(center);
     world.add(this.section);
     const corner = (x, z) =>
@@ -240,10 +292,10 @@ export class Field {
     world.add(this.dust);
     const labels = document.querySelector("#stage-labels");
     labels.replaceChildren();
-    this.labels = [
-      ["LiDAR", lidar],
-      ["Outlet", source]
-    ].map(([name, pos]) => {
+    this.outletTag = null;
+    const labelsWithPositions = [["LiDAR", lidar]];
+    if (this.hasOutlet) labelsWithPositions.push(["Outlet", source]);
+    this.labels = labelsWithPositions.map(([name, pos]) => {
       const label = document.createElement("span");
       label.textContent = name;
       if (name === "Outlet") this.outletTag = label;
@@ -265,7 +317,7 @@ export class Field {
       return;
     }
     const points = this.framePoints.slice();
-    points.push(...this.sectionCorners.map((c) => c.clone().add(this.section.position)));
+    if (this.hasOutlet) points.push(...this.sectionCorners.map((c) => c.clone().add(this.section.position)));
     if (includePlume && this.frame) points.push(...this.frame.particles.map(xyz));
     this.focus = new THREE.Box3().setFromPoints(points).getCenter(new THREE.Vector3());
     const offset = (this.top ? new THREE.Vector3(0, 1, 0.001) : new THREE.Vector3(0.98, 0.53, 0.73)).normalize();
@@ -302,7 +354,7 @@ export class Field {
     }
     this.lower.rotation.y = frame.sample.lower_deg * deg;
     this.upper.rotation.z = -frame.sample.upper_deg * deg;
-    this.outletTag.textContent = this.outletStatus();
+    if (this.outletTag) this.outletTag.textContent = this.outletStatus();
     this.section.position.copy(xyz(frame.section_center));
     if (this.autoFrame) this.fit(this.top, this.fitPlume);
     for (const [item, ray, hit] of [
@@ -317,7 +369,8 @@ export class Field {
       if (item === this.desired) item.computeLineDistances();
     }
     this.dot.visible = Boolean(
-      frame.hit && frame.hit[0] <= this.beamRange(frame.ray, frame.hit) && frame.hit[2] >= -frame.section_center[2]
+      this.hasOutlet && frame.hit && frame.hit[0] <= this.beamRange(frame.ray, frame.hit) &&
+      frame.hit[2] >= -frame.section_center[2]
     );
     if (this.dot.visible) this.dot.position.copy(xyz(add(this.meta.lidar, frame.ray, frame.hit[0])));
     frame.particles.forEach(([e, n, u], i) => this.positions.setXYZ(i, e, u, -n));
@@ -376,7 +429,9 @@ export class Field {
     ctx.scale(ratio, ratio);
     const m = this.meta;
     const section = this.frame?.section_center || m.center;
-    const pts = [m.lidar, m.source, add(section, m.cross, m.extent[0]), add(section, m.cross, m.extent[1])];
+    const sectionEndpoints = [add(section, m.cross, m.extent[0]), add(section, m.cross, m.extent[1])];
+    const pts = [m.lidar];
+    if (this.hasOutlet) pts.push(m.source, ...sectionEndpoints);
     if (m.config.mode !== "follow") pts.push(...m.path);
     if (this.fitPlume && this.frame) pts.push(...this.frame.particles);
     const mid = [0, 1].map((i) => (Math.min(...pts.map((p) => p[i])) + Math.max(...pts.map((p) => p[i]))) / 2);
@@ -398,7 +453,7 @@ export class Field {
       stroke([mid[0] + d, mid[1] - 2 * this.span], [mid[0] + d, mid[1] + 2 * this.span], "#2b444e");
       stroke([mid[0] - 2 * this.span, mid[1] + d], [mid[0] + 2 * this.span, mid[1] + d], "#2b444e");
     }
-    stroke(add(section, m.cross, m.extent[0]), add(section, m.cross, m.extent[1]), ink.plane);
+    if (this.hasOutlet) stroke(...sectionEndpoints, ink.plane);
     if (this.frame) {
       ctx.fillStyle = ink.dust + "aa";
       for (const p of this.frame.particles) {
@@ -418,10 +473,9 @@ export class Field {
       }
     }
     ctx.font = "13px system-ui";
-    for (const [name, p, color] of [
-      ["LiDAR", m.lidar, "#8dd8c2"],
-      [this.outletStatus(), m.source, "#f9bb79"]
-    ]) {
+    const markers = [["LiDAR", m.lidar, "#8dd8c2"]];
+    if (this.hasOutlet) markers.push([this.outletStatus(), m.source, "#f9bb79"]);
+    for (const [name, p, color] of markers) {
       const [x, y] = xy(p);
       ctx.fillStyle = color;
       ctx.fillRect(x - 4, y - 4, 8, 8);

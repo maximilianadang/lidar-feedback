@@ -31,6 +31,29 @@ def _switches(events, choices, label):
 
 
 @dataclass(frozen=True)
+class FieldPreview:
+    """Controller and height settings captured from the field command."""
+
+    period_s: float
+    timeout_s: float
+    kp: float
+    speed_limit_deg_s: float
+    deadband_deg: float
+    settle_samples: int
+    outlet_height_offset_m: float = 0.0
+
+    def __post_init__(self):
+        for name in ("period_s", "timeout_s", "kp", "speed_limit_deg_s", "deadband_deg"):
+            value = getattr(self, name)
+            _finite(name, value)
+            if value <= 0:
+                raise ValueError(f"{name} must be positive.")
+        if type(self.settle_samples) is not int or self.settle_samples < 1:
+            raise ValueError("settle_samples must be a positive integer.")
+        _finite("outlet_height_offset_m", self.outlet_height_offset_m)
+
+
+@dataclass(frozen=True)
 class Experiment:
     mode: str = "follow"
     start_pointing: str = "outlet"
@@ -87,13 +110,18 @@ class Experiment:
     photon_mass_extinction_m2_kg: float = field(default=3798.63, kw_only=True)
     photon_threshold_counts: float = field(default=5.0, kw_only=True)  # Excess above mean background per bin.
     photon_seed: int | tuple[int, ...] = field(default=20261125, kw_only=True)
+    field_preview: FieldPreview | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if isinstance(self.field_preview, dict):
+            object.__setattr__(self, "field_preview", FieldPreview(**self.field_preview))
+        elif self.field_preview is not None and not isinstance(self.field_preview, FieldPreview):
+            raise ValueError("Expected an object for the field preview settings.")
         for name in ("wind_enu_m_s", "outlet_velocity_enu_m_s"):
             object.__setattr__(self, name, _coordinates(name, getattr(self, name)))
         exempt = {"mode", "start_pointing", "path_csv", "wind_enu_m_s", "outlet_velocity_enu_m_s",
                   "estimator", "estimator_switches", "scan_policy", "scan_policy_switches",
-                  "measurement_source", "photon_seed", "slew_limit"}
+                  "measurement_source", "photon_seed", "slew_limit", "field_preview"}
         if type(self.slew_limit) is not bool:
             raise ValueError("slew_limit must be true or false.")
         for field in fields(self):
@@ -133,7 +161,6 @@ class Experiment:
             "width_m",
             "height_span_m",
             "slab_m",
-            "approach_s",
             "segment_s",
             "traverse_s",
             "kernel_m",
@@ -181,6 +208,10 @@ class Experiment:
             object.__setattr__(self, "photon_seed", words)
         if not 0 <= self.near_m < self.far_m:
             raise ValueError("Require 0 ≤ near distance < far distance.")
+        if self.approach_s < 0 or (self.approach_s == 0 and self.mode == "raster"):
+            raise ValueError("Approach time cannot be negative. A raster requires a positive approach time.")
+        if self.field_preview and self.source[2] < 0:
+            raise ValueError("The outlet is below ground at the configured LiDAR height.")
         if self.mode == "raster" and self.rows > 1 and self.height_span_m / 2 > self.height_m:
             raise ValueError(
                 "The lowest raster row is below ground. Raise the outlet or reduce the scan height."
@@ -197,10 +228,11 @@ class Experiment:
     @property
     def source(self) -> Vector:
         bearing = math.radians(self.outlet_bearing_deg)
+        offset = self.field_preview.outlet_height_offset_m if self.field_preview else 0.0
         return (
             self.separation_m * math.sin(bearing),
             self.separation_m * math.cos(bearing),
-            self.height_m,
+            self.height_m + offset,
         )
 
     @property

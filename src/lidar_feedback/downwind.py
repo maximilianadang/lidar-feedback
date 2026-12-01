@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
-from .scan import Vector, WindReading, _baseline_axes, _downwind, _finite, _pointing, _validate_site
+from .scan import Vector, WindReading, _downwind, _finite, _pointing, _site_geometry, _validate_site
 from .thies import _validate_serial, stream_thies_wind
 
 DEFAULT_READER = Path(__file__).resolve().parents[2] / ".deps/data_stream/thies3d_reader.py"
@@ -16,18 +16,19 @@ DEFAULT_READER = Path(__file__).resolve().parents[2] / ".deps/data_stream/thies3
 
 @dataclass(frozen=True, slots=True)
 class DownwindScanConfig:
-    source_enu_m: Vector
-    lidar_enu_m: Vector
-    baseline_azimuth_deg: float
-    baseline_elevation_deg: float
-    near_m: float
-    far_m: float
-    wind_port: str
+    source_enu_m: Vector | None = None
+    lidar_enu_m: Vector | None = None
+    baseline_azimuth_deg: float | None = None
+    baseline_elevation_deg: float | None = None
+    near_m: float = 0.0
+    far_m: float | None = None
+    wind_port: str | None = None
     baseline_roll_deg: float = 0.0
     wind_baud: int = 9600
     wind_north_deg: float = 0.0
     max_wind_age_s: float = 2.0
     wind_reader: str = str(DEFAULT_READER)
+    outlet_range_m: float | None = None
 
     def __post_init__(self) -> None:
         _validate_site(self)
@@ -53,7 +54,7 @@ class DownwindSweep:
             raise ValueError("downwind sweep requires positive CSV segment durations")
         total_s = sum(durations)
         self.config = config
-        self.axes = _baseline_axes(config)
+        self.outlet, self.lidar, self.axes = _site_geometry(config)
         self.approach_s = durations[0] if len(durations) > 1 else 0.0
         self.sweep_s = total_s - self.approach_s
         if not math.isfinite(total_s) or self.sweep_s <= 0:
@@ -66,7 +67,7 @@ class DownwindSweep:
     def position(self, elapsed_s: float, wind: WindReading) -> Vector:
         fraction = min(1.0, max(0.0, (elapsed_s - self.approach_s) / self.sweep_s))
         distance = self.config.near_m + fraction * (self.config.far_m - self.config.near_m)
-        east, north, up = self.config.source_enu_m
+        east, north, up = self.outlet
         downwind_east, downwind_north = _downwind(wind)
         return east + distance * downwind_east, north + distance * downwind_north, up
 
@@ -79,7 +80,7 @@ class DownwindSweep:
                      speed_m_s=sample.reading.speed_m_s, wind_from_deg=sample.reading.wind_from_deg)
         self.last_wind_at = sample.received_at
         position = self.position(elapsed_s, sample.reading)
-        azimuth, elevation, _ = _pointing(position, self.config.lidar_enu_m, self.axes)
+        azimuth, elevation, _ = _pointing(position, self.lidar, self.axes)
         if elapsed_s < self.approach_s:
             if abs(azimuth - origin[0]) >= 180:
                 raise ValueError("the downwind approach crosses the mount's ±180 degree azimuth seam")

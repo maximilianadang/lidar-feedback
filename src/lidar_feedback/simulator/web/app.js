@@ -280,12 +280,40 @@ for (const canvas of document.querySelectorAll(".live-panel > canvas")) chartRes
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) rebaseClock();
 });
+
+async function capturePreview() {
+  if (!frame) throw new Error($("#error").textContent || "The preview could not start.");
+  field.resize();
+  const horizon = Math.max(meta.duration + (meta.config.field_preview?.timeout_s ?? 30),
+    meta.config.release_s + meta.config.tail_s);
+  const stride = Math.max(1, Math.ceil(Math.max(0.125, horizon / 110) / meta.period));
+  while (true) {
+    const response = await fetch("/api/capture/frame", {
+      method: "POST",
+      headers: {"Content-Type": "image/png", "X-Frame-Time": String(frame.sample.time_s)},
+      body: await field.captureFrame(),
+    });
+    if (!response.ok) throw new Error((await response.json()).error || "Could not save a viewer frame.");
+    if (frame.done) break;
+    display(await request("/api/runs/" + runId, {tick: frame.tick + stride}));
+  }
+  await request("/api/capture/finish", {});
+}
+
+let capture = false;
 try {
   const [defaults, options] = await Promise.all([request("/api/defaults"), request("/api/options")]);
+  capture = options.capture;
+  if (capture) {
+    field.stage.style.width = "960px";
+    field.stage.style.height = "540px";
+  }
   readSettings = configureSettings(form, defaults, options);
   await restart();
-  setInterval(poll, 45);
+  if (capture) await capturePreview();
+  else setInterval(poll, 45);
 } catch (error) {
   showError(error.message);
   $("#phase").textContent = "Setup failed";
+  if (capture) await request("/api/capture/finish", {error: error.message});
 }

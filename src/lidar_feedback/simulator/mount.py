@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import csv
 import math
+from functools import partial
 from io import StringIO
 from time import monotonic
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -40,15 +42,17 @@ def body_ray(lower_deg: float, upper_deg: float) -> np.ndarray:
     return np.array([math.cos(p) * math.cos(y), math.sin(y), -math.sin(p) * math.cos(y)])
 
 
-def inverse(azimuth: float, elevation: float) -> tuple[float, float]:
-    """The front-facing IK branch in the referenced astromount checkout."""
+def inverse(azimuth: float, elevation: float, *, allow_rear=False) -> tuple[float, float]:
+    """Canonical IK for the mount's simulated joint signs."""
     a, e = math.radians(azimuth % 360), math.radians(elevation)
     front, right, up = math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)
-    if not -90 <= elevation <= 90 or front <= 1e-12:
+    if not -90 <= elevation <= 90 or (not allow_rear and front <= 1e-12):
         raise ValueError(
             "Target is outside the mount's front-facing workspace. Change the baseline or scan geometry."
         )
-    return math.degrees(math.atan2(up, front)), -math.degrees(math.atan2(right, math.hypot(front, up)))
+    radius = math.hypot(front, up)
+    pitch = math.degrees(math.atan2(up, front)) if radius > 1e-12 else 0.0
+    return pitch, -math.degrees(math.atan2(right, radius))
 
 
 def pointing(ray_frd) -> tuple[float, float]:
@@ -59,20 +63,25 @@ def pointing(ray_frd) -> tuple[float, float]:
 
 
 class Mount:
-    def __init__(self, tau_s=0.0, *, slew_limit=True):
+    def __init__(self, tau_s=0.0, *, slew_limit=True, kp=KP, speed_limit=SPEED_LIMIT,
+                 deadband=DEADBAND, solve=inverse):
         self.joints = np.zeros(2)
         self.rates = np.zeros(2)
         self.command = np.zeros(2)
         self.tau_s = tau_s
         self.slew_limit = slew_limit
+        self.kp = kp
+        self.speed_limit = speed_limit
+        self.deadband = deadband
+        self.solve = solve
         self.settled_ticks = 0
 
     def update_command(self, angles, final: bool):
-        error = np.asarray(inverse(*angles)) - self.joints
-        in_band = np.abs(error) <= DEADBAND
-        raw = np.where(in_band, 0, KP * error)
+        error = np.asarray(self.solve(*angles)) - self.joints
+        in_band = np.abs(error) <= self.deadband
+        raw = np.where(in_band, 0, self.kp * error)
         if self.slew_limit:
-            raw = np.clip(raw, -SPEED_LIMIT, SPEED_LIMIT)
+            raw = np.clip(raw, -self.speed_limit, self.speed_limit)
         # Mount.jog floors the positive :Rv argument to 0.01 times sidereal.
         self.command = (
             np.sign(raw) * (np.floor(np.abs(raw) / SIDEREAL_DEG_S * 100) / 100) * SIDEREAL_DEG_S
@@ -120,6 +129,7 @@ class Scan:
 
     def __init__(self, cfg: Experiment):
         self.cfg = cfg
+        self.solve = partial(inverse, allow_rear=True) if cfg.field_preview and cfg.mode != "follow" else inverse
         self.lidar = np.array([0.0, 0.0, cfg.height_m])
         self.source = np.asarray(cfg.source)
         east, north, _ = cfg.wind_enu_m_s
@@ -149,22 +159,7 @@ class Scan:
             "baseline_elevation_deg": cfg.baseline_elevation_deg,
             "baseline_roll_deg": cfg.baseline_roll_deg,
         }
-        heights = (
-            (0.0,)
-            if cfg.rows == 1
-            else tuple(np.linspace(-cfg.height_span_m / 2, cfg.height_span_m / 2, cfg.rows))
-        )
-        # scan.py validates native floats in user input.
-        raster = ScanConfig(
-            **site,
-            downwind_m=cfg.section_m,
-            width_m=cfg.width_m,
-            height_offsets_m=tuple(map(float, heights)),
-            samples_per_row=cfg.columns,
-            approach_duration_s=cfg.approach_s,
-            segment_duration_s=cfg.segment_s,
-        )
-        front, right, up = _baseline_axes(raster)
+        front, right, up = _baseline_axes(SimpleNamespace(**site))
         self.axes = np.array([front, right, -np.asarray(up)])
         self.origin = (0.0, 0.0)
         if cfg.start_pointing == "outlet" and cfg.separation_m > 0:
@@ -180,6 +175,13 @@ class Scan:
             self.path = [self.track.position(t).tolist() for t in np.linspace(0.0, self.duration, 25)]
             return
         if cfg.mode == "raster":
+            heights = ((0.0,) if cfg.rows == 1 else
+                       tuple(map(float, np.linspace(-cfg.height_span_m / 2, cfg.height_span_m / 2, cfg.rows))))
+            raster = ScanConfig(
+                **site, downwind_m=cfg.section_m, width_m=cfg.width_m, height_offsets_m=heights,
+                samples_per_row=cfg.columns, approach_duration_s=cfg.approach_s,
+                segment_duration_s=cfg.segment_s,
+            )
             points = plan_scan(raster, wind)
             self.path = [p.position_enu_m for p in points]
             rows = [(p.azimuth_deg, p.elevation_deg, p.duration_s) for p in points]
@@ -189,16 +191,15 @@ class Scan:
             downwind = DownwindScanConfig(
                 **site, near_m=cfg.near_m, far_m=cfg.far_m, wind_port="simulation"
             )
-            self.live = DownwindSweep(
-                downwind, [cfg.approach_s, cfg.traverse_s], lambda: WindSample(monotonic(), wind)
-            )
+            durations = [cfg.approach_s, cfg.traverse_s] if cfg.approach_s else [cfg.traverse_s]
+            self.live = DownwindSweep(downwind, durations, lambda: WindSample(monotonic(), wind))
             self.path = [self.live.position(t, wind) for t in (0, cfg.approach_s + cfg.traverse_s)]
             # The downwind target moves in world coordinates during the traverse.
-            rows = [(0.0, 0.0, cfg.approach_s), (0.0, 0.0, cfg.traverse_s)]
+            rows = [(0.0, 0.0, duration) for duration in durations]
         self.times = np.cumsum([0.0, *(row[2] for row in rows)])
         self.duration = float(self.times[-1])
         self.angles = np.array(
-            [self.origin, *(pointing(body_ray(*inverse(az, el))) for az, el, _ in rows)]
+            [self.origin, *(pointing(body_ray(*self.solve(az, el))) for az, el, _ in rows)]
         )
         if self.live:
             # Reject unreachable endpoints before starting the clock.
@@ -206,7 +207,7 @@ class Scan:
                 offset = np.asarray(pos) - self.lidar
                 if np.linalg.norm(offset) < 1e-10:
                     raise ValueError("A downwind target coincides with the LiDAR pivot.")
-                inverse(*pointing(self.axes @ offset))
+                self.solve(*pointing(self.axes @ offset))
 
     def flank_offset(self, t):
         if self.policy is None or not self.cfg.has_release:
