@@ -1,0 +1,7 @@
+{
+  "mode": "follow",
+  "scan_policy": "centroid_breadth",
+  "estimator": "kalman",
+  "outlet_bearing_deg": 90,
+  "flank_span_m": 3
+}
