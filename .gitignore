@@ -4,3 +4,4 @@ __pycache__/
 .deps/
 build/
 dist/
+simulation-runs/

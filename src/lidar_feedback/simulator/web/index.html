@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#142d33" />
+    <title>Plume scan simulator</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <div class="workspace" id="experiment">
+        <header>
+          <div class="brand">
+            <span class="mark" aria-hidden="true">◉</span>
+            <h1>Plume scan simulator</h1>
+          </div>
+          <select id="live-picker" class="panel-picker" aria-label="Live view" aria-controls="live"></select>
+          <div class="readings">
+            <div><span>Azimuth</span><output id="az">—</output></div>
+            <div><span>Elevation</span><output id="el">—</output></div>
+            <div><span id="error-label">Beam to centroid</span><output id="beam-error">—</output></div>
+            <div><span>Airborne dust</span><output id="airborne">—</output></div>
+          </div>
+          <div class="transport">
+            <span id="phase" role="status">Loading</span>
+            <output id="clock">0.0 s</output>
+            <select id="speed" aria-label="Simulation speed">
+              <option value="1">1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+              <option value="8">8×</option>
+            </select>
+            <button id="play" disabled>Run</button>
+            <button id="finish" disabled>Finish &amp; plot</button>
+            <a id="view-figures" class="action" href="#results" hidden>View figures ↓</a>
+          </div>
+        </header>
+
+        <div id="live" class="live">
+          <section class="card live-panel" id="field-view" aria-labelledby="field-title" data-selected>
+            <div class="panel-head">
+              <h2 id="field-title">Field view</h2>
+              <div class="views" role="group" aria-label="Field camera">
+                <button id="orbit" aria-pressed="true">Orbit</button>
+                <button id="plan" aria-pressed="false">Top</button>
+                <button id="fit">Fit</button>
+              </div>
+            </div>
+            <div id="stage" aria-label="LiDAR gimbal, outlet, particle plume and scan plane" aria-describedby="field-legend">
+              <div id="stage-labels" aria-hidden="true"></div>
+              <div class="stage-caption" id="navigation">Drag to orbit · scroll to zoom</div>
+            </div>
+            <div class="panel-foot">
+              <ul class="legend" id="field-legend" aria-label="Field view legend">
+                <li><i class="point" data-ink="dust"></i>Dust parcels</li>
+                <li><i class="line" data-ink="achievedBeam"></i>Achieved beam</li>
+                <li><i class="dash" data-ink="commandedBeam"></i>Commanded beam</li>
+                <li><i class="plane" data-ink="plane"></i>Section plane</li>
+                <li id="field-hit-key" hidden title="Where the achieved beam crosses the section plane"><i class="point" data-ink="hit"></i>Beam hit</li>
+                <li id="track-key" data-follow><i class="cross" data-ink="center"></i>Estimated center</li>
+                <li id="wind-key" hidden title="Direction the wind carries the dust"><i class="arrow" data-ink="wind"></i>Wind</li>
+                <li id="path-key" hidden><i class="dash" data-ink="path"></i>Planned path</li>
+              </ul>
+            </div>
+          </section>
+          <section class="card live-panel" id="section-view" aria-labelledby="section-title">
+            <div class="panel-head">
+              <h2 id="section-title">Live cross-section</h2><span class="sub" id="slice-distance"></span>
+            </div>
+            <canvas id="section-chart" aria-label="Dust concentration in the cross-section" aria-describedby="section-legend slab-scale"></canvas>
+            <ul class="legend" id="section-legend" aria-label="Cross-section legend">
+              <li title="Current intersection of the achieved beam with the section plane"><i class="point" data-ink="hit"></i>Beam hit</li>
+              <li title="Where the commanded beam crosses the section"><i class="square" data-ink="commandedHit"></i>Commanded hit</li>
+              <li data-follow title="The plume centroid estimated by the active tracker"><i class="cross" data-ink="center"></i>Estimated center</li>
+              <li title="Previous achieved beam intersections in cross-section coordinates"><i class="line" data-ink="trail"></i>Hit trail</li>
+              <li data-raster><i class="dash" data-ink="raster"></i>Planned raster</li>
+              <li data-sweep title="Commanded flank-to-flank span at the estimated center height"><i class="dash" data-ink="sweep"></i>Sweep span</li>
+              <li data-sweep title="Crosswind bins sampled by the achieved beam in the past half-cycle"><i class="bar" data-ink="sampled"></i>Sampled bins</li>
+            </ul>
+            <div class="panel-foot">
+              <div class="reading" id="slab-scale" title="Modeled dust concentration from zero to the highest cell in this frame"><span>Slab concentration <i id="scale-key"></i></span><output id="density-max"></output></div>
+              <div class="reading" id="uncertainty" hidden>
+                <span>Centroid 1σ (E / N / U)</span><output id="centroid-sigma">—</output>
+              </div>
+              <div class="reading" id="breadth-info" data-sweep
+                   title="Full width at half maximum through the estimated center height. The dashed span is commanded. Gold marks show where the achieved beam sampled during the latest half-cycle.">
+                <span>Crosswind FWHM</span><output id="breadth-value">—</output>
+              </div>
+            </div>
+          </section>
+          <section class="card live-panel" id="range-view" aria-labelledby="range-title">
+            <div class="panel-head">
+              <h2 id="range-title">Range profile</h2><span class="sub" id="range-mode"></span>
+            </div>
+            <canvas id="range-chart" aria-label="Achieved-beam range profile" aria-describedby="range-legend"></canvas>
+            <ul class="legend" id="range-legend" aria-label="Range profile legend">
+              <li title="Signal in each range bin along the achieved beam"><i class="line" data-ink="profile"></i><span id="profile-key-label">Dust concentration</span></li>
+              <li title="Apparent range where the achieved beam crosses the section, folded at the unambiguous range"><i class="vertical" data-ink="sectionRange"></i>Section crossing</li>
+              <li data-follow title="Apparent range accepted by the plume estimator, shown at the signal in that bin"><i class="point" data-ink="accepted"></i>Accepted return</li>
+            </ul>
+            <div class="panel-foot">
+              <div class="reading"><span id="section-reading-label">Section gate</span><output id="slice-return">—</output></div>
+              <div class="reading" id="return-info" data-follow><span>Accepted apparent range</span><output id="track-return">—</output></div>
+            </div>
+          </section>
+        </div>
+
+        <form id="settings" class="card" aria-labelledby="settings-title">
+          <div class="settings-head">
+            <h2 id="settings-title">Experiment settings</h2>
+            <select id="settings-picker" class="panel-picker" aria-label="Settings group" aria-controls="settings-grid"></select>
+            <button id="restart" type="submit" class="primary" disabled>Apply &amp; restart</button>
+          </div>
+          <p id="error" role="alert" hidden></p>
+          <div class="settings-grid" id="settings-grid">
+            <section class="settings-group" id="tracking-settings" aria-labelledby="tracking-title" data-selected>
+              <h3 id="tracking-title">Scan &amp; tracking</h3>
+              <label class="stack">Scan pattern
+                <select name="mode">
+                  <option value="follow">Follow plume</option>
+                  <option value="raster">Crosswind raster</option>
+                  <option value="downwind">Near-to-far downwind</option>
+                  <option value="csv">Mount path CSV</option>
+                </select>
+              </label>
+              <fieldset data-modes="follow" aria-label="Plume tracking">
+                <label class="stack"><span>Plume estimator <small>live</small></span><select name="estimator"></select></label>
+                <label class="stack"><span>Tracking policy <small>live</small></span><select name="scan_policy"></select></label>
+                <label title="Minimum equivalent concentration for a tracking return"><span>Return threshold <small>mg/m³</small></span><input name="track_threshold_mg_m3" type="number" min="0" step="any" required /></label>
+                <h4>Kalman uncertainty</h4>
+                <label title="Initial centroid standard deviation per axis"><span>Initial centroid σ <small>m</small></span><input name="initial_sigma_m" type="number" min="0" step="any" required /></label>
+                <label title="Centroid transport error growth per axis"><span>Transport σ <small>m/√s</small></span><input name="process_sigma_m_sqrt_s" type="number" min="0" step="any" required /></label>
+                <label title="Standard deviation of a centroid range measurement"><span>Range σ <small>m</small></span><input name="range_sigma_m" type="number" min="0" step="any" required /></label>
+              </fieldset>
+              <fieldset data-modes="raster downwind csv" aria-label="Starting orientation" hidden>
+                <label class="stack">Initial pointing<select name="start_pointing"><option value="outlet">Outlet</option><option value="baseline">Saved baseline</option></select></label>
+              </fieldset>
+              <fieldset data-modes="csv" aria-label="Mount path" hidden>
+                <label class="stack">Motion CSV<input id="csv-file" type="file" accept=".csv,text/csv" /></label>
+                <label class="stack">Waypoints<textarea name="path_csv" rows="4" placeholder="az,el,duration"></textarea></label>
+              </fieldset>
+            </section>
+            <section class="settings-group" id="sensor-settings" aria-labelledby="sensor-title">
+              <h3 id="sensor-title">LiDAR setup</h3>
+              <label class="stack">Range measurement<select name="measurement_source"></select></label>
+              <div class="pair">
+                <label class="stack">Repetition rate<select name="pulse_rate_hz"><option value="1000000">1 MHz</option><option value="10000000">10 MHz</option></select></label>
+                <label class="stack" title="Optical intensity full width at half maximum, in nanoseconds"><span>Pulse width <small>ns</small></span><input name="pulse_width_ns" type="number" min="0" step="any" required /></label>
+              </div>
+              <label><span>Max. range gates</span><input name="range_bins" type="number" min="2" max="16384" required /></label>
+              <h4>Photon detector</h4>
+              <label title="Reference gain in counts at 15 m for 1 mg/m³ per million pulses"><span>Gain <small>counts</small></span><input name="photon_reference_counts" type="number" min="0" step="any" required /></label>
+              <label><span>Sky + dark <small>counts/s</small></span><input name="photon_background_cps" type="number" min="0" step="any" required /></label>
+              <label title="Return threshold in net counts per bin"><span>Threshold <small>net/bin</small></span><input name="photon_threshold_counts" type="number" min="0" step="any" required /></label>
+              <label title="An unsigned 32-bit integer or a JSON list of them"><span>Photon seed</span><input name="photon_seed" type="text" data-json required /></label>
+            </section>
+            <section class="settings-group" id="release-settings" aria-labelledby="release-title">
+              <h3 id="release-title">Dust release</h3>
+              <label><span>Dust mass flow <small>g/s</small></span><input name="mass_rate_g_s" type="number" min="0" step="any" required /></label>
+              <label><span>Release duration <small>s</small></span><input name="release_s" type="number" min="0" step="any" required /></label>
+              <label><span>Observation tail <small>s</small></span><input name="tail_s" type="number" min="0" step="any" required /></label>
+              <label><span>Outlet radius <small>m</small></span><input name="outlet_radius_m" type="number" min="0" step="any" required /></label>
+              <label><span>Mass extinction <small>m²/kg</small></span><input name="photon_mass_extinction_m2_kg" type="number" min="0" step="any" required /></label>
+              <fieldset class="vector"><legend>Gas and particle exit velocity <small>m/s</small></legend>
+                <div class="triple" data-vector="outlet_velocity_enu_m_s"></div>
+              </fieldset>
+              <output class="sub" id="release-totals"></output>
+            </section>
+            <section class="settings-group" id="transport-settings" aria-labelledby="transport-title">
+              <h3 id="transport-title">Wind &amp; particles</h3>
+              <fieldset class="vector"><legend>Wind velocity <small>m/s</small></legend>
+                <div class="triple" data-vector="wind_enu_m_s"></div>
+              </fieldset>
+              <label title="Section bearing in calm wind"><span>Calm bearing <small>° true</small></span><input name="calm_bearing_deg" type="number" step="any" required /></label>
+              <label title="Time constant for the decay of particle exit velocity"><span>Entrainment <small>s</small></span><input name="entrainment_s" type="number" min="0" step="any" required /></label>
+              <label><span>Settling speed <small>m/s</small></span><input name="settling_m_s" type="number" min="0" step="any" required /></label>
+              <label><span>Eddy diffusivity <small>m²/s</small></span><input name="diffusivity_m2_s" type="number" min="0" step="any" required /></label>
+              <label title="Spatial smoothing used to sample the particle plume"><span>Kernel σ <small>m</small></span><input name="kernel_m" type="number" min="0" step="any" required /></label>
+              <h4>Particle sampling</h4>
+              <label><span>Parcels per release</span><input name="parcels" type="number" min="1" max="50000" required /></label>
+              <label><span>Particle seed</span><input name="seed" type="number" min="0" max="4294967295" required /></label>
+            </section>
+            <section class="settings-group" id="geometry-settings" aria-labelledby="geometry-title">
+              <h3 id="geometry-title">Scan geometry</h3>
+              <label><span>Section width <small>m</small></span><input name="width_m" type="number" min="0" step="any" required /></label>
+              <label><span>Height span <small>m</small></span><input name="height_span_m" type="number" min="0" step="any" required /></label>
+              <label><span>Slab thickness <small>m</small></span><input name="slab_m" type="number" min="0" step="any" required /></label>
+              <fieldset data-modes="follow" aria-label="Breadth sweep">
+                <h4>Breadth sweep</h4>
+                <label><span>Flank span <small>m</small></span><input name="flank_span_m" type="number" step="any" min="0" required /></label>
+                <label><span>Full sweep cycle <small>s</small></span><input name="flank_period_s" type="number" step="any" min="0" required /></label>
+              </fieldset>
+              <fieldset data-modes="raster downwind csv" aria-label="Section position" hidden>
+                <label><span>Section offset <small>m</small></span><input name="section_m" type="number" min="0" step="any" required /></label>
+              </fieldset>
+              <fieldset data-modes="raster downwind" aria-label="Approach timing" hidden>
+                <label><span>Approach <small>s</small></span><input name="approach_s" type="number" min="0" step="any" required /></label>
+              </fieldset>
+              <fieldset data-modes="raster" aria-label="Crosswind raster" hidden>
+                <h4>Crosswind raster</h4>
+                <label><span>Rows</span><input name="rows" type="number" min="1" max="101" required /></label>
+                <label><span>Points per row</span><input name="columns" type="number" min="2" max="101" required /></label>
+                <label><span>Segment time <small>s</small></span><input name="segment_s" type="number" min="0" step="any" required /></label>
+              </fieldset>
+              <fieldset data-modes="downwind" aria-label="Downwind traverse" hidden>
+                <h4>Downwind traverse</h4>
+                <label><span>Near <small>m</small></span><input name="near_m" type="number" min="0" step="any" required /></label>
+                <label><span>Far <small>m</small></span><input name="far_m" type="number" min="0" step="any" required /></label>
+                <label><span>Traverse time <small>s</small></span><input name="traverse_s" type="number" min="0" step="any" required /></label>
+              </fieldset>
+            </section>
+            <section class="settings-group" id="mount-settings" aria-labelledby="mount-title">
+              <h3 id="mount-title">Mount &amp; site</h3>
+              <label><span>Separation <small>m</small></span><input name="separation_m" type="number" min="0" step="any" required /></label>
+              <label><span>Shared height <small>m</small></span><input name="height_m" type="number" min="0" step="any" required /></label>
+              <label><span>Outlet bearing <small>° true</small></span><input name="outlet_bearing_deg" type="number" step="any" required /></label>
+              <label class="stack">Joint slew rate limit<select name="slew_limit">
+                <option value="true">On · 3°/s per joint</option><option value="false">Off · uncapped</option>
+              </select></label>
+              <label><span>Motor lag <small>s</small></span><input name="motor_tau_s" type="number" min="0" step="any" required /></label>
+              <h4>Mount baseline</h4>
+              <label title="Leave blank for automatic baseline azimuth"><span>Azimuth <small>° true</small></span><input name="baseline_azimuth_deg" type="number" min="0" max="360" step="any" placeholder="Auto" /></label>
+              <label><span>Elevation <small>°</small></span><input name="baseline_elevation_deg" type="number" min="-90" max="90" step="any" required /></label>
+              <label><span>Roll <small>°</small></span><input name="baseline_roll_deg" type="number" step="any" required /></label>
+            </section>
+          </div>
+        </form>
+      </div>
+
+      <section class="card" id="results" hidden aria-labelledby="figures-title">
+        <div class="panel-head">
+          <h2 id="figures-title">Run figures</h2>
+          <a href="#experiment">↑ Back to experiment</a>
+          <a id="archive" class="action" download>Download run (.zip)</a>
+        </div>
+        <div id="gallery"></div>
+      </section>
+    </main>
+  </body>
+</html>

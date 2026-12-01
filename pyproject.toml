@@ -10,8 +10,15 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+sim = ["numpy>=1.23", "matplotlib>=3.6"]
+
 [project.scripts]
 lidar-feedback = "lidar_feedback.cli:main"
+lidar-sim = "lidar_feedback.simulator.__main__:main"
+
+[tool.setuptools.package-data]
+"lidar_feedback.simulator" = ["web/*.html", "web/*.css", "web/*.js", "web/vendor/*"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

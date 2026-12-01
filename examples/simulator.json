@@ -1,0 +1,18 @@
+{
+  "mode": "follow",
+  "pulse_rate_hz": 10000000,
+  "pulse_width_ns": 3.5,
+  "separation_m": 14,
+  "outlet_bearing_deg": 0,
+  "height_m": 1.5,
+  "wind_enu_m_s": [1.4, 0.15, 0.03],
+  "outlet_velocity_enu_m_s": [15.58, 0, 3.12],
+  "outlet_radius_m": 0.033,
+  "release_s": 8,
+  "tail_s": 4,
+  "mass_rate_mg_s": 5000,
+  "parcels": 5000,
+  "width_m": 5,
+  "height_span_m": 1.6,
+  "seed": 42
+}
