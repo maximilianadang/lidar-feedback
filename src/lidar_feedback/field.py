@@ -50,7 +50,7 @@ def _dry_run(args):
     from run_paths import create_run
 
     if "--help" in args or "-h" in args:
-        print("--dry-run exports the lidar-sim 3D animation and exits. With --wind-scan it reads the anemometer only.\n"
+        print("--dry-run exports the lidar-sim 3D animation and exits. A wind scan reads one anemometer sample.\n"
               "--damp-run moves the mount and logs the sweep without LiDAR acquisition.")
     settings, profile = load_settings("measurement", args, moving=True)
     if "window_ms" not in profile:
@@ -98,7 +98,13 @@ def main(argv=None):
         if dry and damp:
             raise ValueError("Choose either --dry-run or --damp-run.")
         if not (dry or damp or help_requested):
-            return subprocess.call([str(LIDARMEASURE / "run-python"), "lidarmove.py", *_absolute_paths(args)])
+            command = [str(LIDARMEASURE / "run-python"), "lidarmove.py", *_absolute_paths(args)]
+            with subprocess.Popen(command) as process:
+                try:
+                    return process.wait()
+                except KeyboardInterrupt:
+                    # The foreground acquisition also receives Ctrl+C and drains its buffers.
+                    return process.wait()
         sys.path.insert(0, str(LIDARMEASURE))
         if damp:
             args = [arg for arg in args if arg != "--damp-run"]

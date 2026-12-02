@@ -15,6 +15,36 @@ and prints the saved filename.
 
 To activate the new zero, set `baseline` in `../astromount/config.json` to the saved filename. For stationary recording, also set `mount.baseline` in `../lidarmeasure/lidar-settings.json`.
 
+## Stationary measurements
+
+**Record for the configured duration.** Edit `profiles.measurement.duration_ms` in `../lidarmeasure/lidar-settings.json`. For 30 seconds, set it to `30000`.
+
+```bash
+(cd ../lidarmeasure && ./run-python lidarmeasure.py)
+```
+
+**Add `--duration-ms` to override the duration for one run.** This records for 30 seconds.
+
+```bash
+(cd ../lidarmeasure && ./run-python lidarmeasure.py --duration-ms 30000)
+```
+
+**Add `--preview` to watch returns during the timed recording.**
+
+```bash
+(cd ../lidarmeasure && ./run-python lidarmeasure.py --preview)
+```
+
+**Add `--until-stopped` to keep recording while you aim.**
+
+```bash
+(cd ../lidarmeasure && ./run-python lidarmeasure.py --until-stopped --preview)
+```
+
+Press **Ctrl+C** once in the acquisition terminal to stop and save. Run folders and plots are under `../lidarmeasure/output/`.
+
+Open the printed preview URL. If you started the recording over SSH, first run the printed port-forward command in a second terminal on your computer.
+
 ## Install the field and simulator commands
 
 ```bash
@@ -27,58 +57,42 @@ python3 -m venv .venv
 
 ## Live near-to-far scan
 
-In [`examples/downwind-range.json`](examples/downwind-range.json), set `outlet_range_m` (slant range to the outlet), `far_m` (horizontal sweep length from the outlet), and `wind_port`. The target stays at outlet height and the scan line pivots with the wind.
+Start with the beam at the saved outlet zero. This example uses a 20 m slant range to the outlet and scans from the outlet to 15 m downwind in 30 s. Pass the range, timing, and anemometer port directly.
 
-`--dry-run` starts the simulated mount at zero and holds one fresh wind reading. Preview dust leaves the outlet straight up and then drifts along the measured wind. A temporary headless renderer saves `scan-preview.gif`, replay settings, and plots under `output/` by default, then exits. SSH export uses Firefox or Zen with Xvfb on the LiDAR host.
-
-**Preview the live scan with the configured timing.**
+**Preview using one fresh wind reading.**
 
 ```bash
-.venv/bin/lidar-sweep --wind-scan examples/downwind-range.json --dry-run
+.venv/bin/lidar-sweep --outlet-range-m 20 --far-m 15 --traverse-s 30 --wind-port /dev/ttyUSB0 --dry-run
 ```
 
-**Create a timing CSV for 15 m in 30 seconds (0.5 m/s).**
+A dry run saves `scan-preview.gif`, replay settings, and plots under `output/`. SSH export uses Firefox or Zen with Xvfb on the LiDAR host.
+
+**Use `--damp-run` to move the mount using live wind with LiDAR acquisition off.**
 
 ```bash
-printf 'az,el,duration\n0,0,30\n' > /tmp/lidar-wind-timing.csv
+.venv/bin/lidar-sweep --outlet-range-m 20 --far-m 15 --traverse-s 30 --wind-port /dev/ttyUSB0 --damp-run
 ```
 
-**Add `--path` to use the 30-second timing.**
+**Run with LiDAR acquisition and live wind.**
 
 ```bash
-.venv/bin/lidar-sweep --wind-scan examples/downwind-range.json --path /tmp/lidar-wind-timing.csv --dry-run
+.venv/bin/lidar-sweep --outlet-range-m 20 --far-m 15 --traverse-s 30 --wind-port /dev/ttyUSB0
 ```
 
-**Add `--speed-limit 1` to cap each joint at 1°/s.**
+Add `--preview` to print a live acquisition URL. The server closes after the run saves its results.
 
-```bash
-.venv/bin/lidar-sweep --wind-scan examples/downwind-range.json --path /tmp/lidar-wind-timing.csv --speed-limit 1 --dry-run
-```
+Press **Ctrl+C** once to stop mount motion and LiDAR capture. Wait for `COMPLETE` while the recorder saves the final batch and plots.
 
-**Add `--damp-run` to move the mount using live wind with LiDAR acquisition off.**
-
-```bash
-.venv/bin/lidar-sweep --wind-scan examples/downwind-range.json --path /tmp/lidar-wind-timing.csv --damp-run
-```
-
-Damp runs start when fresh wind is available and save wind and mount logs in `output/<timestamp>-measurement-damp/` with the default settings.
-
-**Run on the mount from the saved zero with LiDAR acquisition.**
-
-```bash
-.venv/bin/lidar-sweep --wind-scan examples/downwind-range.json --path /tmp/lidar-wind-timing.csv
-```
-
-Add `--preview` to serve the live acquisition view and print a URL to open manually. The server closes when the sweep finishes saving its results.
-
-| Setting | Effect |
+| Add these flags | Effect |
 | --- | --- |
-| `near_m` | Start farther downwind. The default is `0`, at the outlet. |
-| `wind_north_deg` | Clockwise angle from the zero beam's horizontal heading to the direction the Thies calls `0°`. Use `0` for an aligned sensor, or `270` for a due-east beam and true-north readings. |
-| `baseline_elevation_deg`, `baseline_roll_deg` | Use for a tilted or rolled zero. Elevation is positive up, and roll is positive right-side down. |
-| CSV `duration` | One row sets traverse seconds. With multiple rows, the first is the approach and the rest sum to the traverse time. The planner computes `az` and `el`. |
+| `--near-m 2 --approach-s 5` | Start 2 m downwind after a 5 s approach. Both default to zero for flag-set timing. |
+| `--speed-limit 1` | Cap each mount joint at 1°/s. |
+| `--wind-north-deg 270` | Set the clockwise offset from the zero beam's horizontal heading to sensor north. The example is for a due-east beam and true-north wind readings. |
+| `--baseline-elevation-deg`, `--baseline-roll-deg` | Set a tilted or rolled zero. Elevation is positive up and roll is positive right-side down. |
 
-With acquisition enabled, the run waits for a valid LiDAR batch and fresh wind. With a level beam and wind straight toward the LiDAR, the example holds zero and ends 5 m in front of it. Stale wind or a target reaching or crossing the LiDAR stops the sweep.
+The target stays at outlet height and pivots with the wind. A live acquisition waits for a valid LiDAR batch and fresh wind. Stale wind or a target reaching or crossing the LiDAR stops the sweep.
+
+Use `--wind-scan` to load a saved geometry JSON such as [`examples/downwind-range.json`](examples/downwind-range.json). Use `--path` for saved CSV timing. A single row sets traverse seconds. With multiple rows, the first sets the approach and the rest sum to the traverse. The wind supplies the target angles.
 
 ## Fixed cross-section scan
 
@@ -123,6 +137,30 @@ PYTHONPATH=src .venv/bin/python -m lidar_feedback examples/cross-section-range.j
 ```
 
 Serial wind input uses `.deps/data_stream` and `pyserial`. For surveyed setups, use [the ENU wind scan](examples/downwind.json) or [ENU cross-section](examples/cross-section.json) and true-north wind bearings.
+
+## Replot a field recording
+
+Live field captures write their data to `../lidarmeasure/output/` by default. Use the saved run folder for a specific capture.
+
+**Replot the newest saved capture with detector data.**
+
+```bash
+(cd ../lidarmeasure && /usr/bin/python3 -I plot_waterfall.py)
+```
+
+**Add `--subtract-background` to save a background-subtracted waterfall.**
+
+```bash
+(cd ../lidarmeasure && /usr/bin/python3 -I plot_waterfall.py --subtract-background)
+```
+
+**Replot mount motion for a saved capture.** Replace the example run folder with the one you want.
+
+```bash
+(cd ../lidarmeasure && /usr/bin/python3 -I plot_motion.py output/20261202T003336398710Z-measurement)
+```
+
+For range limits, color caps, and manual background bands, see the [lidarmeasure plotting commands](https://github.com/maximilianadang/lidarmeasure#replot-a-recording).
 
 ## Browser simulator
 
