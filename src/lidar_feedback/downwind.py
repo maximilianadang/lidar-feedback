@@ -51,14 +51,14 @@ class DownwindSweep:
 
     def __init__(self, config: DownwindScanConfig, durations, latest, log=None):
         if not durations or any(not math.isfinite(value) or value <= 0 for value in durations):
-            raise ValueError("downwind sweep requires positive CSV segment durations")
+            raise ValueError("downwind sweep requires positive segment durations")
         total_s = sum(durations)
         self.config = config
         self.outlet, self.lidar, self.axes = _site_geometry(config)
         self.approach_s = durations[0] if len(durations) > 1 else 0.0
         self.sweep_s = total_s - self.approach_s
         if not math.isfinite(total_s) or self.sweep_s <= 0:
-            raise ValueError("CSV timing must allow a finite near-to-far sweep")
+            raise ValueError("timing must allow a finite near-to-far sweep")
         self.latest = latest
         self.log = log
         self.last_wind_at = None

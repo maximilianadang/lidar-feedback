@@ -18,7 +18,9 @@ class FieldCommandTests(unittest.TestCase):
         (self.checkout / "lidarmove.py").touch()
         stack.enter_context(patch.object(field, "LIDARMEASURE", self.checkout))
         stack.enter_context(patch.object(sys, "path", sys.path.copy()))
-        self.launcher = stack.enter_context(patch.object(field.subprocess, "call", return_value=0))
+        self.launcher = stack.enter_context(patch.object(field.subprocess, "Popen"))
+        self.process = self.launcher.return_value.__enter__.return_value
+        self.process.wait.return_value = 0
         self.preview = stack.enter_context(patch.object(field, "_dry_run", return_value=0))
         self.damp = stack.enter_context(patch.object(field, "_damp_run", return_value=0))
 
@@ -53,3 +55,8 @@ class FieldCommandTests(unittest.TestCase):
         ])
         self.preview.assert_not_called()
         self.damp.assert_not_called()
+
+    def test_live_run_waits_for_acquisition_to_save_after_ctrl_c(self):
+        self.process.wait.side_effect = [KeyboardInterrupt, 0]
+        self.assertEqual(field.main([]), 0)
+        self.assertEqual(self.process.wait.call_count, 2)
