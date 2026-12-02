@@ -39,7 +39,7 @@ class DownwindTests(unittest.TestCase):
         wind = WindSample(100, WindReading(4, 270))
         sweep = DownwindSweep(self.config, [5, 5], lambda: wind)
         with patch("lidar_feedback.downwind.monotonic", return_value=100.1):
-            self.assertEqual(sweep(0, (-10, 0)), (-10, 0))
+            self.assertAlmostEqual(sweep(0, (-10, 0))[0], -10)
             self.assertAlmostEqual(sweep(7.5, (-10, 0))[0], math.degrees(math.atan2(10, 20)))
             wind = WindSample(100.1, WindReading(2, 180))
             self.assertAlmostEqual(sweep(7.5, (-10, 0))[0], 0)
@@ -67,6 +67,38 @@ class DownwindTests(unittest.TestCase):
             self.assertAlmostEqual(elevation, 0)
             self.assertAlmostEqual(sweep.position(5, wind.reading)[2], 10)
         reader.assert_called_once_with(Path(config.wind_reader), "/dev/test", 9600, 90)
+
+    def test_live_scan_mirrors_approaching_wind_and_holds_on_side_change(self):
+        config = DownwindScanConfig(outlet_range_m=2.7, far_m=5, wind_port="/dev/test")
+        sample = WindSample(100, WindReading(1.4, 47))
+        sweep = DownwindSweep(config, [5], lambda: sample)
+        with patch("lidar_feedback.downwind.monotonic", return_value=100.5):
+            self.assertAlmostEqual(sweep(0, (0, 0))[0], 0)
+            self.assertAlmostEqual(sweep(5, (0, 0))[0], 30.9, delta=.1)
+            sample = WindSample(100.1, WindReading(1.4, 270))
+            self.assertIsNone(sweep(4, (0, 0)))
+            sample = WindSample(100.2, WindReading(1.4, 0))
+            self.assertAlmostEqual(sweep(5, (0, 0))[0], 0)
+
+    def test_live_scan_rejects_start_below_outlet_even_in_calm(self):
+        config = DownwindScanConfig(outlet_range_m=2.7, far_m=5, wind_port="/dev/test",
+                                   baseline_elevation_deg=-18, baseline_roll_deg=30)
+        sweep = DownwindSweep(config, [2, 5], lambda: WindSample(100, WindReading(0)))
+        with patch("lidar_feedback.downwind.monotonic", return_value=100):
+            with self.assertRaisesRegex(ValueError, "starts below outlet height"):
+                sweep(0, (0, -1))
+            self.assertIsNone(sweep(0, (0, 0)))
+
+    def test_live_calm_holds_and_light_wind_uses_the_existing_schedule(self):
+        sample = WindSample(100, WindReading(0))
+        with patch("lidar_feedback.downwind.monotonic", return_value=100), patch(
+            "lidar_feedback.downwind.stream_thies_wind", return_value=nullcontext(lambda: sample),
+        ), wind_targets(self.config, [10], Event()) as sweep:
+            self.assertIsNone(sweep(0, (-10, 0)))
+            sample = WindSample(100, WindReading(.01, 270))
+            self.assertAlmostEqual(sweep(5, (-10, 0))[0], math.degrees(math.atan2(10, 20)))
+            sample = WindSample(100, WindReading(0))
+            self.assertIsNone(sweep(8, (-10, 0)))
 
     def test_consecutive_serial_frames_keep_the_next_start_byte(self):
         stop = Event()

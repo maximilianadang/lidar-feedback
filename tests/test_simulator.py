@@ -7,6 +7,7 @@ import unittest
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -17,7 +18,8 @@ import itertools
 
 import numpy as np
 
-from lidar_feedback.scan import WindReading
+from lidar_feedback.scan import ScanConfig, WindReading, plan_scan
+from lidar_feedback.scan_record import scan_record, scan_record_path
 from lidar_feedback.simulator.config import Experiment
 from lidar_feedback.simulator.model import Simulation
 from lidar_feedback.simulator.mount import (
@@ -31,7 +33,7 @@ from lidar_feedback.simulator.mount import (
 )
 from lidar_feedback.simulator.observation import GATE_M, Observation
 from lidar_feedback.simulator.plume import Plume
-from lidar_feedback.simulator.preview import field_experiment
+from lidar_feedback.simulator.preview import field_experiment, recorded_experiment
 from lidar_feedback.simulator.tracking import PlumeTrack
 from lidar_feedback.thies import WindSample
 
@@ -94,6 +96,25 @@ class MountTests(unittest.TestCase):
         np.testing.assert_allclose(
             ray, (midpoint - scan.lidar) / np.linalg.norm(midpoint - scan.lidar), atol=1e-12
         )
+
+    def test_bowtie_replay_faces_lidar_and_reports_true_downwind_offset(self):
+        cfg = Experiment(mode="bowtie", separation_m=2.7, section_m=5,
+                         wind_enu_m_s=(.6, 0, 0), approach_s=.2, segment_s=.15,
+                         release_s=0, tail_s=0)
+        sim = Simulation(cfg)
+        scan = sim.scan
+        np.testing.assert_allclose(scan.center, (5, 2.7, cfg.height_m + cfg.height_span_m / 2))
+        np.testing.assert_allclose(scan.normal, np.array([5, 2.7, 0]) / math.hypot(5, 2.7))
+        self.assertEqual(len(scan.path), 5)
+        self.assertAlmostEqual(sim.frame()["downwind_m"], 5)
+        for t, position in zip(scan.times[1:], scan.path):
+            ray = scan.world_ray(scan.solve(*scan.target(t)))
+            hit = scan.intersection(ray)
+            np.testing.assert_allclose(scan.lidar + hit[0] * ray, position, atol=1e-10)
+        while not sim.done:
+            sim.advance()
+        self.assertAlmostEqual(sim.mount_end, .8)
+        self.assertEqual(sim.mount_state, "duration elapsed")
 
     def test_field_preview_replays_single_row_sweep_with_surveyed_vertical_offset(self):
         cfg = Experiment(
@@ -207,6 +228,28 @@ class FieldPreviewTests(unittest.TestCase):
         np.testing.assert_array_equal(calm.airborne[0, :2], cfg.source[:2])
         self.assertGreater(calm.airborne[0, 2], cfg.source[2])
 
+    def test_wind_replay_stops_before_reaching_a_fast_scan_endpoint(self):
+        wind = WindReading(2.3, 270)
+        motion = {
+            "targets": [{"duration_s": .25}],
+            "wind_scan": {"outlet_range_m": 20, "far_m": 15, "wind_port": "/dev/test"},
+        }
+        with patch("lidar_feedback.downwind.stream_thies_wind",
+                   return_value=nullcontext(lambda: WindSample(monotonic(), wind))):
+            cfg = field_experiment(motion, self.controller, None)
+        sim = Simulation(cfg)
+        for _ in range(2):
+            sim.advance()
+        last_target = sim.target
+        sim.advance()
+        self.assertTrue(sim.done)
+        self.assertEqual(sim.mount_state, "duration elapsed")
+        self.assertEqual(sim.mount_end, .25)
+        self.assertEqual(sim.target, last_target)
+        self.assertGreater(sim.samples[-1].actual_az_deg, 0)
+        self.assertLess(sim.samples[-1].actual_az_deg, last_target[0])
+        np.testing.assert_array_equal(sim.mount.rates, 0)
+
     def test_waypoint_replay_uses_only_waypoint_data(self):
         frame = SimpleNamespace(forward=lambda az, el: (az, el), inverse=lambda az, el: (az, el))
         cfg = field_experiment(
@@ -217,6 +260,104 @@ class FieldPreviewTests(unittest.TestCase):
         self.assertEqual(cfg.separation_m, 0)
         self.assertEqual(cfg.wind_enu_m_s, (0, 0, 0))
         self.assertFalse(cfg.has_release)
+
+    def test_fixed_waypoint_preview_uses_the_planners_wind_and_plane(self):
+        config = ScanConfig(outlet_range_m=2.7, downwind_m=5, width_m=2.4,
+                            height_offsets_m=(-.5, .5), approach_duration_s=1, segment_duration_s=1)
+        wind = WindReading(1.4, 47)
+        waypoints = plan_scan(config, wind)
+        text = "az,el,duration\n" + "".join(
+            f"{p.azimuth_deg},{p.elevation_deg},{p.duration_s}\n" for p in waypoints
+        )
+        frame = SimpleNamespace(forward=lambda az, el: (az, el), inverse=lambda az, el: (az, el))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "bowtie.csv"
+            scan_record_path(path).write_text(json.dumps(scan_record(config, wind, text)))
+            cfg = field_experiment(dict(path=path, csv_source=text, targets=[
+                dict(azimuth=p.azimuth_deg, elevation=p.elevation_deg, duration_s=p.duration_s)
+                for p in waypoints
+            ]), self.controller, frame)
+        sim = Simulation(Experiment(**json.loads(json.dumps(asdict(cfg)))))
+        self.assertTrue(cfg.has_release)
+        self.assertEqual(cfg.release_s, 5)
+        self.assertEqual(cfg.outlet_velocity_enu_m_s, (0, 0, 1))
+        east, north = np.sin(np.deg2rad(47)), np.cos(np.deg2rad(47))
+        np.testing.assert_allclose(cfg.wind_enu_m_s, (-1.4 * east, -1.4 * north, 0))
+        np.testing.assert_allclose(sim.scan.center, (5 * east, 2.7 + 5 * north, cfg.height_m + .5))
+        np.testing.assert_allclose(sim.scan.path[0][:2], waypoints[0].position_enu_m[:2])
+        self.assertEqual(min(p[2] for p in sim.scan.path), cfg.source[2])
+        self.assertAlmostEqual(max(p[2] for p in sim.scan.path) - cfg.source[2], 1)
+        for t in np.linspace(1, 5, 41):
+            ray = sim.scan.world_ray(sim.scan.solve(*sim.scan.target(t)))
+            distance = sim.scan.intersection(ray)[0]
+            self.assertGreaterEqual((sim.scan.lidar + distance * ray)[2], cfg.source[2] - 1e-12)
+        self.assertEqual(len(sim.scan.path), 5)
+
+    def test_damp_replay_uses_logged_motion_from_the_measured_initial_pose(self):
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "logs").mkdir()
+            events = [
+                dict(event="start", frame=dict(pitch_sign=1, yaw_sign=-1)),
+                dict(event="initial", state=dict(ra_degrees=0, dec_degrees=20)),
+                dict(event="plan", began_monotonic_s=100, live_targets=False,
+                     settings=vars(self.controller), segments=[(.3, (-20, 0), (10, 0), .3)]),
+            ]
+            (out / "logs/sweep.jsonl").write_text("\n".join(map(json.dumps, events)))
+            (out / "mount-coordinates.jsonl").write_text(json.dumps(dict(
+                started_monotonic_s=100.19, finished_monotonic_s=100.21, joint_offsets_deg=(0, 12),
+            )) + "\n")
+            sim = Simulation(recorded_experiment(out))
+        self.assertAlmostEqual(sim.samples[0].actual_az_deg, -20)
+        sim.advance()
+        self.assertAlmostEqual(sim.samples[-1].actual_az_deg, -16)
+        self.assertAlmostEqual(sim.samples[-1].target_az_deg, -10)
+
+    def test_live_replay_preserves_issued_aim_measured_pose_and_wind_changes(self):
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "logs").mkdir()
+            events = [
+                dict(event="start", frame=dict(pitch_sign=1, yaw_sign=-1), wind_scan=dict(
+                    outlet_range_m=2.7, far_m=5, wind_port="/dev/test",
+                )),
+                dict(event="initial", state=dict(ra_degrees=0, dec_degrees=20)),
+                dict(event="plan", began_monotonic_s=100, live_targets=True,
+                     settings=vars(self.controller), segments=[(.4, (-20, 0), (-20, 0), .4)]),
+                dict(event="wind", received_monotonic_s=99.99, speed_m_s=2, wind_from_deg=270),
+                dict(event="target", issued_at=100, commanded_azel=(10, 0)),
+                dict(event="wind", received_monotonic_s=100.1, speed_m_s=1, wind_from_deg=180),
+                dict(event="target", issued_at=100.1, commanded_azel=(3, 0)),
+            ]
+            (out / "logs/sweep.jsonl").write_text("\n".join(map(json.dumps, events)))
+            (out / "mount-coordinates.jsonl").write_text(json.dumps(dict(
+                started_monotonic_s=100.19, finished_monotonic_s=100.21, joint_offsets_deg=(0, 12),
+            )))
+            cfg = recorded_experiment(out)
+        sim = Simulation(Experiment(**json.loads(json.dumps(asdict(cfg)))))
+        self.assertEqual(cfg.mode, "downwind")
+        self.assertAlmostEqual(sim.samples[0].actual_az_deg, -20)
+        sim.advance()
+        self.assertAlmostEqual(sim.samples[-1].actual_az_deg, -16)
+        self.assertAlmostEqual(sim.samples[-1].target_az_deg, 3)
+        sim.advance()
+        np.testing.assert_allclose(sim.frame()["replay_wind_enu_m_s"], (0, 1, 0))
+
+    def test_calm_field_preview_holds_for_the_full_traverse(self):
+        motion = {
+            "targets": [{"duration_s": .35}],
+            "wind_scan": {"outlet_range_m": 2.7, "far_m": 5, "wind_port": "/dev/test"},
+        }
+        with patch("lidar_feedback.downwind.stream_thies_wind",
+                   return_value=nullcontext(lambda: WindSample(monotonic(), WindReading(0)))):
+            cfg = field_experiment(motion, self.controller, None)
+        sim = Simulation(cfg)
+        while not sim.done:
+            sim.advance()
+        self.assertEqual(sim.mount_end, .35)
+        self.assertEqual(sim.mount_state, "duration elapsed")
+        np.testing.assert_array_equal([s.actual_az_deg for s in sim.samples], 0)
+        np.testing.assert_array_equal([s.actual_el_deg for s in sim.samples], 0)
 
 
 class PlumeTests(unittest.TestCase):

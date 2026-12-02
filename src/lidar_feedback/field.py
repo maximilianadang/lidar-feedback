@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from dataclasses import asdict
 
 
 LIDARMEASURE = Path(__file__).resolve().parents[3] / "lidarmeasure"
@@ -50,24 +49,21 @@ def _dry_run(args):
     from run_paths import create_run
 
     if "--help" in args or "-h" in args:
-        print("--dry-run exports the lidar-sim 3D animation and exits. A wind scan reads one anemometer sample.\n"
-              "--damp-run moves the mount and logs the sweep without LiDAR acquisition.")
+        print("--dry-run exports the lidar-sim animation and exits. A live wind scan reads one anemometer sample.\n"
+              "--damp-run moves the mount without LiDAR acquisition and exports a replay when it ends.")
     settings, profile = load_settings("measurement", args, moving=True)
     if "window_ms" not in profile:
         raise ValueError("Motion requires streaming acquisition.")
     if not settings["mount"].get("enabled", False):
         raise ValueError("Motion requires mount logging enabled.")
 
+    from .replay import render_animation
     from .simulator.preview import field_experiment
-    from .simulator.capture import export_viewer
 
     controller, _, frame, _ = _mount_configuration(settings)
     experiment = field_experiment(settings["motion"], controller, frame)
     output = create_run(Path(settings["output_dir"]), "measurement-preview")
-    replay = output / "preview-config.json"
-    replay.write_text(json.dumps(asdict(experiment), indent=2, allow_nan=False) + "\n")
-    print("Rendering the lidar-sim animation…", flush=True)
-    print(export_viewer(experiment, output))
+    render_animation(experiment, output, kind="preview")
     return 0
 
 
@@ -76,15 +72,32 @@ def _damp_run(args):
     from run_paths import create_run
 
     from .damp import run_damp_sweep
+    from .replay import render_replay
+    from .scan_record import read_scan_record
 
-    settings, _ = load_settings("measurement", args, moving=True)
+    settings, _ = load_settings("measurement", ["--forward-fixed-scan", *args], moving=True)
     if not settings.get("motion"):
         raise ValueError("A damp run requires motion settings.")
     controller, reference, frame, directions = _mount_configuration(settings)
+    try:
+        fixed = read_scan_record(settings["motion"])
+    except (OSError, TypeError, ValueError, KeyError) as error:
+        print(f"Scan wind context unavailable. {error}", flush=True)
+        fixed = None
     output = create_run(Path(settings["output_dir"]), "measurement-damp")
     print(f"Damp run output: {output}", flush=True)
-    run_damp_sweep(output, settings, controller, reference, frame, directions)
-    return 0
+    status = 0
+    try:
+        run_damp_sweep(output, settings, controller, reference, frame, directions)
+    except KeyboardInterrupt:
+        status = 130
+        if not (output / "mount-coordinates.jsonl").is_file():
+            return status
+    try:
+        render_replay(output, fixed)
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
+        print(f"Damp run saved. Simulator replay unavailable. {error}", file=sys.stderr, flush=True)
+    return status
 
 
 def main(argv=None):
@@ -98,7 +111,8 @@ def main(argv=None):
         if dry and damp:
             raise ValueError("Choose either --dry-run or --damp-run.")
         if not (dry or damp or help_requested):
-            command = [str(LIDARMEASURE / "run-python"), "lidarmove.py", *_absolute_paths(args)]
+            command = [str(LIDARMEASURE / "run-python"), "lidarmove.py", "--stop-at-end",
+                       "--save-scan-replay", "--forward-fixed-scan", *_absolute_paths(args)]
             with subprocess.Popen(command) as process:
                 try:
                     return process.wait()

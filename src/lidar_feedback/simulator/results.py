@@ -55,7 +55,8 @@ def _plot(sim, directory, measured, waterfall, centers, centroids, covariances):
             interpolation="nearest",
             aspect="equal",
         )
-        ax.set(xlabel="Crosswind distance (m)", title=title)
+        across = "Across scan plane (m)" if sim.cfg.mode == "bowtie" else "Crosswind distance (m)"
+        ax.set(xlabel=across, title=title)
     section_title = (
         "Section through estimated plume center"
         if sim.scan.track

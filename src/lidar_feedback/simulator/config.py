@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, fields
 
-from ..scan import Vector, _coordinates, _finite
+from ..scan import SCAN_PATTERNS, Vector, _coordinates, _finite
 from .policies import POLICIES
 from .tracking import TRACKERS
 
@@ -31,6 +31,24 @@ def _switches(events, choices, label):
 
 
 @dataclass(frozen=True)
+class FixedPlane:
+    """Scan center, normal and waypoints in the simulator's local ENU frame."""
+
+    center: Vector
+    normal: Vector
+    path: tuple[Vector, ...]
+    outlet_floor: bool = False
+
+    def __post_init__(self):
+        object.__setattr__(self, "center", _coordinates("scan center", self.center))
+        normal = _coordinates("scan normal", self.normal)
+        if normal[2] != 0 or not math.isclose(math.hypot(*normal), 1):
+            raise ValueError("The scan plane requires a horizontal unit normal.")
+        object.__setattr__(self, "normal", normal)
+        object.__setattr__(self, "path", tuple(_coordinates("scan waypoint", row) for row in self.path))
+
+
+@dataclass(frozen=True)
 class FieldPreview:
     """Controller and height settings captured from the field command."""
 
@@ -41,6 +59,13 @@ class FieldPreview:
     deadband_deg: float
     settle_samples: int
     outlet_height_offset_m: float = 0.0
+    stop_at_end: bool = False
+    fixed_plane: FixedPlane | None = None
+    recorded_until_s: float | None = None
+    aim_upwind: bool | None = None
+    mount_samples: tuple[Vector, ...] = ()  # Time, lower joint, upper joint in simulator signs.
+    target_samples: tuple[Vector, ...] = ()  # Time, commanded azimuth, commanded elevation.
+    wind_samples: tuple[Vector, ...] = ()  # Time, east and north wind velocity.
 
     def __post_init__(self):
         for name in ("period_s", "timeout_s", "kp", "speed_limit_deg_s", "deadband_deg"):
@@ -50,7 +75,26 @@ class FieldPreview:
                 raise ValueError(f"{name} must be positive.")
         if type(self.settle_samples) is not int or self.settle_samples < 1:
             raise ValueError("settle_samples must be a positive integer.")
+        if type(self.stop_at_end) is not bool:
+            raise ValueError("stop_at_end must be a boolean.")
+        if self.aim_upwind is not None and type(self.aim_upwind) is not bool:
+            raise ValueError("aim_upwind must be a boolean.")
         _finite("outlet_height_offset_m", self.outlet_height_offset_m)
+        if self.recorded_until_s is not None:
+            _finite("recorded_until_s", self.recorded_until_s)
+            if self.recorded_until_s <= 0:
+                raise ValueError("Recorded duration must be positive.")
+        if isinstance(self.fixed_plane, dict):
+            object.__setattr__(self, "fixed_plane", FixedPlane(**self.fixed_plane))
+        elif self.fixed_plane is not None and not isinstance(self.fixed_plane, FixedPlane):
+            raise ValueError("Expected a fixed scan plane object.")
+        for name in ("mount_samples", "target_samples", "wind_samples"):
+            samples = tuple(_coordinates(name, row) for row in getattr(self, name))
+            if samples and (samples[0][0] < 0 or any(a[0] >= b[0] for a, b in zip(samples, samples[1:]))):
+                raise ValueError(f"{name} requires increasing nonnegative timestamps.")
+            object.__setattr__(self, name, samples)
+        if self.mount_samples and self.mount_samples[0][0] != 0:
+            raise ValueError("Mount samples must start at zero.")
 
 
 @dataclass(frozen=True)
@@ -129,8 +173,8 @@ class Experiment:
                 continue
             if field.name not in exempt:
                 _finite(field.name, getattr(self, field.name))
-        if self.mode not in ("follow", "raster", "downwind", "csv"):
-            raise ValueError("Select plume following, a raster, a downwind traverse, or a CSV scan.")
+        if self.mode not in ("follow", *SCAN_PATTERNS, "downwind", "csv"):
+            raise ValueError("Select plume following, bowtie, raster, downwind traverse, or CSV scan.")
         if self.estimator not in TRACKERS:
             raise ValueError("Unknown plume estimator.")
         if self.measurement_source not in MEASUREMENT_SOURCES:
@@ -208,14 +252,10 @@ class Experiment:
             object.__setattr__(self, "photon_seed", words)
         if not 0 <= self.near_m < self.far_m:
             raise ValueError("Require 0 ≤ near distance < far distance.")
-        if self.approach_s < 0 or (self.approach_s == 0 and self.mode == "raster"):
-            raise ValueError("Approach time cannot be negative. A raster requires a positive approach time.")
+        if self.approach_s < 0 or (self.approach_s == 0 and self.mode in SCAN_PATTERNS):
+            raise ValueError("Approach time cannot be negative. Bowtie and raster scans require a positive approach time.")
         if self.field_preview and self.source[2] < 0:
             raise ValueError("The outlet is below ground at the configured LiDAR height.")
-        if self.mode == "raster" and self.rows > 1 and self.height_span_m / 2 > self.height_m:
-            raise ValueError(
-                "The lowest raster row is below ground. Raise the outlet or reduce the scan height."
-            )
         if self.baseline_azimuth_deg is not None and not 0 <= self.baseline_azimuth_deg <= 360:
             raise ValueError("Baseline azimuth must be between 0 and 360°.")
         if not -90 <= self.baseline_elevation_deg <= 90:
