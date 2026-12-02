@@ -1,10 +1,13 @@
 import math
 import unittest
+from contextlib import nullcontext
+from dataclasses import asdict
+from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
 from lidar_feedback import WindReading
-from lidar_feedback.downwind import DownwindScanConfig, DownwindSweep
+from lidar_feedback.downwind import DownwindScanConfig, DownwindSweep, wind_targets
 from lidar_feedback.thies import WindSample, _telegrams
 
 
@@ -43,6 +46,27 @@ class DownwindTests(unittest.TestCase):
         with patch("lidar_feedback.downwind.monotonic", return_value=103):
             with self.assertRaisesRegex(RuntimeError, "No recent usable wind"):
                 sweep(8, (-10, 0))
+
+    def test_live_range_config_survives_acquisition_settings_and_uses_sensor_heading(self):
+        config = DownwindScanConfig(
+            far_m=10, wind_port="/dev/test", wind_north_deg=90, outlet_range_m=20,
+            baseline_elevation_deg=30,
+        )
+        # lidarmove serializes this configuration before handing it to the mount worker.
+        restored = DownwindScanConfig(**asdict(config))
+        wind = WindSample(100, WindReading(4, 270))
+        stream = nullcontext(lambda: wind)
+        with patch("lidar_feedback.downwind.monotonic", return_value=100), patch(
+            "lidar_feedback.downwind.stream_thies_wind", return_value=stream,
+        ) as reader, wind_targets(restored, [10], Event()) as sweep:
+            azimuth, elevation = sweep(0, (0, 0))
+            self.assertAlmostEqual(azimuth, 0)
+            self.assertAlmostEqual(elevation, 0)
+            azimuth, elevation = sweep(5, (0, 0))
+            self.assertAlmostEqual(azimuth, math.degrees(math.atan2(5, 20)))
+            self.assertAlmostEqual(elevation, 0)
+            self.assertAlmostEqual(sweep.position(5, wind.reading)[2], 10)
+        reader.assert_called_once_with(Path(config.wind_reader), "/dev/test", 9600, 90)
 
     def test_consecutive_serial_frames_keep_the_next_start_byte(self):
         stop = Event()

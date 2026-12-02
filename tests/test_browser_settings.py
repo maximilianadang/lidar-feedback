@@ -39,7 +39,7 @@ class BrowserSettingsTests(unittest.TestCase):
         parser.feed(files("lidar_feedback.simulator").joinpath("web/index.html").read_text())
         names = {field.name for field in fields(Experiment)}
         # These histories are recorded when the operator switches either selector live.
-        names.difference_update({"estimator_switches", "scan_policy_switches"})
+        names.difference_update({"estimator_switches", "scan_policy_switches", "field_preview"})
         names.remove("mass_rate_mg_s")
         names.add("mass_rate_g_s")
         self.assertCountEqual(parser.names, names)

@@ -15,7 +15,6 @@ from .mount import (
     Mount,
     Scan,
     body_ray,
-    inverse,
     pointing,
 )
 from .observation import Observation
@@ -67,19 +66,25 @@ class Sample:
 class Simulation:
     def __init__(self, cfg: Experiment):
         self.cfg = cfg
+        preview = cfg.field_preview
+        self.period = preview.period_s if preview else PERIOD
+        self.settle_timeout = preview.timeout_s if preview else SETTLE_TIMEOUT
+        self.settle_samples = preview.settle_samples if preview else SETTLE_SAMPLES
         self.scan = Scan(cfg)
         self.obs = Observation(cfg, self.scan)
         self.sensor = BeamSensor(self.obs)
         self.transect = CrosswindTransect(self.obs) if self.scan.track else None
-        settle = 0 if self.scan.track else SETTLE_TIMEOUT
+        settle = 0 if self.scan.track else self.settle_timeout
         horizon = max(self.scan.duration + settle, cfg.release_s + cfg.tail_s)
-        history_bytes = horizon / PERIOD * len(self.obs.ranges) * self.sensor.history_bytes_per_gate
+        history_bytes = horizon / self.period * len(self.obs.ranges) * self.sensor.history_bytes_per_gate
         if horizon > 1800 or history_bytes > 100_000_000:
             raise ValueError(
                 "Run exceeds the simulator's 30-minute or 100 MB range-history budget."
             )
-        self.mount = Mount(cfg.motor_tau_s, slew_limit=cfg.slew_limit)
-        self.mount.joints[:] = inverse(*self.scan.origin)
+        controller = dict(kp=preview.kp, deadband=preview.deadband_deg,
+                          speed_limit=preview.speed_limit_deg_s) if preview else {}
+        self.mount = Mount(cfg.motor_tau_s, slew_limit=cfg.slew_limit, solve=self.scan.solve, **controller)
+        self.mount.joints[:] = self.scan.solve(*self.scan.origin)
         self.plume = Plume(cfg)
         self.tick = 0
         self.target = self.scan.origin
@@ -94,14 +99,14 @@ class Simulation:
         for schedule, apply in ((cfg.estimator_switches, self.set_estimator),
                                 (cfg.scan_policy_switches, self.set_scan_policy)):
             for tick, name in schedule:
-                if tick * PERIOD + 1e-9 >= self.scan.duration:
+                if tick * self.period + 1e-9 >= self.scan.duration:
                     raise ValueError("Live switches must precede the final sample.")
                 self._switch_schedule.setdefault(tick, []).append((apply, name))
         self._observe(0.0)
 
     @property
     def t(self):
-        return self.tick * PERIOD
+        return self.tick * self.period
 
     @property
     def done(self):
@@ -113,8 +118,8 @@ class Simulation:
         t0 = self.t
         self.tick += 1
         self.plume.advance(t0, self.t)
-        self.mount.advance(PERIOD)
-        self._observe(PERIOD)
+        self.mount.advance(self.period)
+        self._observe(self.period)
 
     def set_estimator(self, name):
         """Hand off the current estimate between samples without stepping the plant."""
@@ -175,9 +180,9 @@ class Simulation:
         self.mount.update_command(target, final)
         if final:
             self.mount_state = "settling"
-            if self.mount.settled_ticks >= SETTLE_SAMPLES:
+            if self.mount.settled_ticks >= self.settle_samples:
                 self.mount_state = "settled"
-            elif self.t + 1e-9 >= self.scan.duration + SETTLE_TIMEOUT:
+            elif self.t + 1e-9 >= self.scan.duration + self.settle_timeout:
                 self.mount_state = "timed out"
             if self.mount_state != "settling":
                 self.mount_end = self.t
@@ -203,7 +208,7 @@ class Simulation:
         """Score the issued command and append diagnostics after closing the feedback loop."""
         track = self.scan.track
         profile = self.reading.concentration_mg_m3
-        goal = actual if self.mount_state == "outside workspace" else body_ray(*inverse(*self.target))
+        goal = actual if self.mount_state == "outside workspace" else body_ray(*self.scan.solve(*self.target))
         self.goal_ray = goal @ self.scan.axes
         self.hit = self.scan.intersection(self.ray)
         self.goal_hit = self.scan.intersection(self.goal_ray)
@@ -276,7 +281,7 @@ class Simulation:
             "axes": scan.axes.tolist(),
             "path": scan.path,
             "duration": self.scan.duration,
-            "period": PERIOD,
+            "period": self.period,
             "profile_axis_label": self.sensor.axis_label,
             "extent": [obs.x_edges[0], obs.x_edges[-1], obs.z_edges[0], obs.z_edges[-1]],
             "gate_m": GATE_M,

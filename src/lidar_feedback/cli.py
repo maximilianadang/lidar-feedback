@@ -23,7 +23,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wind-baud", type=int, default=9600, help="Thies serial baud rate")
     parser.add_argument(
         "--wind-north-deg", type=float, default=0.0,
-        help="true bearing of the Thies north mark, measured clockwise from true north",
+        help="clockwise bearing of the Thies north mark from the zero beam heading or surveyed true north",
     )
     parser.add_argument(
         "--wind-reader", type=Path, default=Path(".deps/data_stream/thies3d_reader.py"),
@@ -35,7 +35,8 @@ def main(argv: list[str] | None = None) -> int:
         config = ScanConfig(**json.loads(args.config.read_text(encoding="utf-8")))
         if args.wind_port:
             wind = read_thies_wind(args.wind_reader, args.wind_port, args.wind_baud, args.wind_north_deg)
-            print(f"Wind {wind.speed_m_s:g} m/s from {wind.wind_from_deg:g}° true", file=sys.stderr)
+            reference = "true" if config.outlet_range_m is None else "relative to the zero beam heading"
+            print(f"Wind {wind.speed_m_s:g} m/s from {wind.wind_from_deg:g}° {reference}", file=sys.stderr)
         else:
             reading = (
                 sys.stdin.readline()

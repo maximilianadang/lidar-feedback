@@ -12,10 +12,12 @@ dependencies = []
 
 [project.optional-dependencies]
 sim = ["numpy>=1.23", "matplotlib>=3.6"]
+field = ["pyserial>=3.5", "numpy>=1.23", "matplotlib>=3.6"]
 
 [project.scripts]
 lidar-feedback = "lidar_feedback.cli:main"
 lidar-sim = "lidar_feedback.simulator.__main__:main"
+lidar-sweep = "lidar_feedback.field:main"
 
 [tool.setuptools.package-data]
 "lidar_feedback.simulator" = ["web/*.html", "web/*.css", "web/*.js", "web/vendor/*"]

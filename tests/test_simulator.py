@@ -4,7 +4,12 @@ import importlib.util
 import json
 import math
 import unittest
+from contextlib import nullcontext
+from dataclasses import asdict, replace
 from pathlib import Path
+from time import monotonic
+from types import SimpleNamespace
+from unittest.mock import patch
 
 if importlib.util.find_spec("numpy") is None:
     raise unittest.SkipTest("Install the sim extra to run the numerical simulator checks.")
@@ -12,6 +17,7 @@ import itertools
 
 import numpy as np
 
+from lidar_feedback.scan import WindReading
 from lidar_feedback.simulator.config import Experiment
 from lidar_feedback.simulator.model import Simulation
 from lidar_feedback.simulator.mount import (
@@ -25,7 +31,9 @@ from lidar_feedback.simulator.mount import (
 )
 from lidar_feedback.simulator.observation import GATE_M, Observation
 from lidar_feedback.simulator.plume import Plume
+from lidar_feedback.simulator.preview import field_experiment
 from lidar_feedback.simulator.tracking import PlumeTrack
+from lidar_feedback.thies import WindSample
 
 ROOT = Path(__file__).resolve().parents[1]
 ASTRO = ROOT / ".deps" / "astromount"
@@ -87,6 +95,24 @@ class MountTests(unittest.TestCase):
             ray, (midpoint - scan.lidar) / np.linalg.norm(midpoint - scan.lidar), atol=1e-12
         )
 
+    def test_field_preview_replays_single_row_sweep_with_surveyed_vertical_offset(self):
+        cfg = Experiment(
+            mode="downwind", start_pointing="baseline", baseline_azimuth_deg=0,
+            baseline_elevation_deg=30, separation_m=10 * math.sqrt(3), near_m=0, far_m=5,
+            approach_s=0, traverse_s=2, wind_enu_m_s=(3, 0, 0),
+            field_preview=dict(period_s=.05, timeout_s=2, kp=1, speed_limit_deg_s=1,
+                               deadband_deg=.01, settle_samples=4, outlet_height_offset_m=10),
+        )
+        restored = Experiment(**json.loads(json.dumps(asdict(cfg))))
+        sim = Simulation(restored)
+        self.assertEqual(sim.metadata()["period"], .05)
+        self.assertEqual(sim.metadata()["duration"], 2)
+        self.assertEqual(sim.mount.speed_limit, 1)
+        np.testing.assert_allclose(sim.scan.source - sim.scan.lidar, (0, 10 * math.sqrt(3), 10))
+        np.testing.assert_allclose(sim.scan.path[-1], sim.scan.source + (5, 0, 0))
+        sim.advance()
+        self.assertEqual(sim.t, .05)
+
     def test_lidarmove_csv_interpolation_and_timeout(self):
         sim = Simulation(
             Experiment(
@@ -138,6 +164,59 @@ class MountTests(unittest.TestCase):
             np.testing.assert_allclose(body_ray(*joints), reference.direction(*joints), atol=1e-13)
             target = reference.forward(*joints)
             np.testing.assert_allclose(inverse(*target), reference.inverse(*target), atol=1e-12)
+
+
+class FieldPreviewTests(unittest.TestCase):
+    controller = SimpleNamespace(period=.1, timeout=30, kp=.5, speed_limit=3,
+                                 deadband=.01, settle_samples=3)
+
+    def test_wind_replay_spray_spreads_around_vertical_launch_and_downwind_drift(self):
+        wind = WindReading(2.3, 40)
+        motion = {
+            "targets": [{"duration_s": 5}, {"duration_s": 5}],
+            "wind_scan": {"outlet_range_m": 20, "far_m": 15, "wind_port": "/dev/test"},
+        }
+        with patch("lidar_feedback.downwind.stream_thies_wind",
+                   return_value=nullcontext(lambda: WindSample(monotonic(), wind))):
+            cfg = field_experiment(motion, self.controller, None)
+        self.assertEqual(cfg.release_s, 10)
+        self.assertEqual(cfg.outlet_velocity_enu_m_s[:2], (0.0, 0.0))
+        self.assertGreater(cfg.outlet_velocity_enu_m_s[2], 0.0)
+        np.testing.assert_allclose(cfg.wind_enu_m_s, (-1.4784115023, -1.7619022192, 0.0))
+        spray = Plume(replace(cfg, release_s=.02))
+        spray.advance(0, 4)
+        wind_east, wind_north, _ = cfg.wind_enu_m_s
+        crosswind = np.array([-wind_north, wind_east]) / wind.speed_m_s
+        self.assertGreater(np.std(spray.airborne[:, :2] @ crosswind), .25)
+        center = spray.airborne.mean(axis=0)
+        spray.advance(4, 5)
+        np.testing.assert_allclose(spray.airborne.mean(axis=0) - center, cfg.wind_enu_m_s, atol=.02)
+
+        cfg = replace(cfg, parcels=1, outlet_radius_m=0, release_s=.02, diffusivity_m2_s=0)
+        plume = Plume(cfg)
+        plume.advance(0, .011)
+        initial = plume.airborne[0] - cfg.source
+        self.assertGreater(initial[2], 100 * np.linalg.norm(initial[:2]))
+        plume.advance(.011, 4)
+        start = plume.airborne[0].copy()
+        plume.advance(4, 5)
+        np.testing.assert_allclose(plume.airborne[0] - start, cfg.wind_enu_m_s, atol=.001)
+
+        calm = Plume(replace(cfg, wind_enu_m_s=(0, 0, 0)))
+        calm.advance(0, 5)
+        np.testing.assert_array_equal(calm.airborne[0, :2], cfg.source[:2])
+        self.assertGreater(calm.airborne[0, 2], cfg.source[2])
+
+    def test_waypoint_replay_uses_only_waypoint_data(self):
+        frame = SimpleNamespace(forward=lambda az, el: (az, el), inverse=lambda az, el: (az, el))
+        cfg = field_experiment(
+            {"targets": [{"azimuth": 5, "elevation": 2, "duration_s": 3}]},
+            self.controller, frame,
+        )
+        self.assertEqual(cfg.path_csv, "az,el,duration\n5,2,3\n")
+        self.assertEqual(cfg.separation_m, 0)
+        self.assertEqual(cfg.wind_enu_m_s, (0, 0, 0))
+        self.assertFalse(cfg.has_release)
 
 
 class PlumeTests(unittest.TestCase):
