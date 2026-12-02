@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
-from .scan import Vector, WindReading, _downwind, _finite, _pointing, _site_geometry, _validate_site
-from .thies import _validate_serial, stream_thies_wind
-
-DEFAULT_READER = Path(__file__).resolve().parents[2] / ".deps/data_stream/thies3d_reader.py"
+from .scan import (
+    Vector, WindReading, _aim_upwind, _finite, _interpolate_position, _outlet_height_start,
+    _pointing, _scan_direction, _site_geometry, _validate_site,
+)
+from .thies import DEFAULT_READER, _validate_serial, stream_thies_wind
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,30 +64,43 @@ class DownwindSweep:
         self.log = log
         self.last_wind_at = None
         self.last_azimuth = None
+        self.aim_upwind = None
+        self.start = None
 
-    def position(self, elapsed_s: float, wind: WindReading) -> Vector:
+    def position(self, elapsed_s: float, wind: WindReading, *, upwind=None) -> Vector:
         fraction = min(1.0, max(0.0, (elapsed_s - self.approach_s) / self.sweep_s))
         distance = self.config.near_m + fraction * (self.config.far_m - self.config.near_m)
         east, north, up = self.outlet
-        downwind_east, downwind_north = _downwind(wind)
-        return east + distance * downwind_east, north + distance * downwind_north, up
+        if upwind is None:
+            upwind = _aim_upwind(wind, self.outlet, self.lidar)
+        aim_east, aim_north = _scan_direction(wind, upwind)
+        return east + distance * aim_east, north + distance * aim_north, up
 
-    def __call__(self, elapsed_s: float, origin: tuple[float, float]) -> tuple[float, float]:
+    def __call__(self, elapsed_s: float, origin: tuple[float, float]) -> tuple[float, float] | None:
+        """Return pointing angles, or request a hold while the wind is calm."""
         sample = self.latest()
         if sample is None or monotonic() - sample.received_at > self.config.max_wind_age_s:
             raise RuntimeError("No recent usable wind reading for downwind sweep")
+        if self.start is None:
+            self.start = _outlet_height_start(origin, self.outlet, self.lidar, self.axes)
+        wind = sample.reading
+        upwind = _aim_upwind(wind, self.outlet, self.lidar) if wind.wind_from_deg is not None else None
+        if self.aim_upwind is None:
+            self.aim_upwind = upwind
         if self.log and sample.received_at != self.last_wind_at:
             self.log("wind", received_monotonic_s=sample.received_at,
-                     speed_m_s=sample.reading.speed_m_s, wind_from_deg=sample.reading.wind_from_deg)
+                     speed_m_s=wind.speed_m_s, wind_from_deg=wind.wind_from_deg, aim_upwind=self.aim_upwind)
         self.last_wind_at = sample.received_at
-        position = self.position(elapsed_s, sample.reading)
-        azimuth, elevation, _ = _pointing(position, self.lidar, self.axes)
+        # Keep the selected side for this run. A wind change can move the mirror
+        # across the outlet and abruptly reverse the pointing direction.
+        if upwind is None or upwind != self.aim_upwind:
+            return None
+        position = self.position(elapsed_s, wind, upwind=upwind)
         if elapsed_s < self.approach_s:
-            if abs(azimuth - origin[0]) >= 180:
-                raise ValueError("the downwind approach crosses the mount's ±180 degree azimuth seam")
-            fraction = elapsed_s / self.approach_s
-            azimuth = origin[0] + fraction * (azimuth - origin[0])
-            elevation = origin[1] + fraction * (elevation - origin[1])
+            position = _interpolate_position(self.start, position, elapsed_s / self.approach_s)
+        azimuth, elevation, _ = _pointing(position, self.lidar, self.axes)
+        if abs(azimuth) >= 90:
+            raise ValueError("The live target is outside the forward half of the outlet zero.")
         previous = origin[0] if self.last_azimuth is None else self.last_azimuth
         if abs(azimuth - previous) >= 180:
             raise ValueError("the downwind sweep crosses the mount's ±180 degree azimuth seam")

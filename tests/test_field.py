@@ -49,7 +49,8 @@ class FieldCommandTests(unittest.TestCase):
     def test_live_run_forwards_paths_and_options_to_acquisition(self):
         self.assertEqual(field.main(["--path=wind.csv", "--wind-scan", "site.json", "--speed-limit", "1"]), 0)
         self.launcher.assert_called_once_with([
-            str(self.checkout / "run-python"), "lidarmove.py",
+            str(self.checkout / "run-python"), "lidarmove.py", "--stop-at-end", "--save-scan-replay",
+            "--forward-fixed-scan",
             f"--path={Path('wind.csv').resolve()}", "--wind-scan", str(Path("site.json").resolve()),
             "--speed-limit", "1",
         ])

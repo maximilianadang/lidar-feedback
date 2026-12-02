@@ -71,10 +71,11 @@ class Simulation:
         self.settle_timeout = preview.timeout_s if preview else SETTLE_TIMEOUT
         self.settle_samples = preview.settle_samples if preview else SETTLE_SAMPLES
         self.scan = Scan(cfg)
+        self.stop_at_end = cfg.mode == "bowtie" or bool(preview and preview.stop_at_end and not self.scan.track)
         self.obs = Observation(cfg, self.scan)
         self.sensor = BeamSensor(self.obs)
         self.transect = CrosswindTransect(self.obs) if self.scan.track else None
-        settle = 0 if self.scan.track else self.settle_timeout
+        settle = 0 if self.scan.track or self.stop_at_end else self.settle_timeout
         horizon = max(self.scan.duration + settle, cfg.release_s + cfg.tail_s)
         history_bytes = horizon / self.period * len(self.obs.ranges) * self.sensor.history_bytes_per_gate
         if horizon > 1800 or history_bytes > 100_000_000:
@@ -85,8 +86,14 @@ class Simulation:
                           speed_limit=preview.speed_limit_deg_s) if preview else {}
         self.mount = Mount(cfg.motor_tau_s, slew_limit=cfg.slew_limit, solve=self.scan.solve, **controller)
         self.mount.joints[:] = self.scan.solve(*self.scan.origin)
+        self.mount_samples = None
+        if preview and preview.mount_samples:
+            self.mount_samples = np.array(preview.mount_samples)
+        if self.mount_samples is not None:
+            self.mount.joints[:] = self.mount_samples[0, 1:]
         self.plume = Plume(cfg)
         self.tick = 0
+        self._time_s = 0.0
         self.target = self.scan.origin
         self.mount_end = None
         self.mount_state = "tracking"
@@ -106,7 +113,7 @@ class Simulation:
 
     @property
     def t(self):
-        return self.tick * self.period
+        return self._time_s
 
     @property
     def done(self):
@@ -117,9 +124,23 @@ class Simulation:
             return
         t0 = self.t
         self.tick += 1
+        dt = self.period
+        self._time_s = self.tick * self.period
+        if self.stop_at_end:
+            if self.mount_end is None:
+                self._time_s = min(self._time_s, self.scan.duration)
+                dt = self._time_s - t0
+            else:
+                self._time_s = t0 + dt
         self.plume.advance(t0, self.t)
-        self.mount.advance(self.period)
-        self._observe(self.period)
+        if self.mount_samples is None:
+            self.mount.advance(dt)
+        else:
+            times, *axes = self.mount_samples.T
+            joints = np.array([np.interp(self.t, times, angles) for angles in axes])
+            self.mount.rates[:] = (joints - self.mount.joints) / dt
+            self.mount.joints[:] = joints
+        self._observe(dt)
 
     def set_estimator(self, name):
         """Hand off the current estimate between samples without stepping the plant."""
@@ -154,6 +175,12 @@ class Simulation:
 
     def _command(self, actual):
         if self.mount_end is not None:
+            return
+        if self.stop_at_end and self.t >= self.scan.duration:
+            self.mount_end = self.t
+            self.mount_state = "duration elapsed"
+            self.mount.command[:] = 0.0
+            self.mount.rates[:] = 0.0
             return
         target = self.scan.target(self.t)
         final = self.t + 1e-9 >= self.scan.duration
@@ -282,6 +309,7 @@ class Simulation:
             "path": scan.path,
             "duration": self.scan.duration,
             "period": self.period,
+            "stop_at_end": self.stop_at_end,
             "profile_axis_label": self.sensor.axis_label,
             "extent": [obs.x_edges[0], obs.x_edges[-1], obs.z_edges[0], obs.z_edges[-1]],
             "gate_m": GATE_M,
@@ -311,8 +339,11 @@ class Simulation:
             "goal_ray": self.goal_ray.tolist(),
             "hit": self.hit,
             "goal_hit": self.goal_hit,
+            "replay_wind_enu_m_s": (
+                [*self.plume.wind[:2].tolist(), 0.0] if self.plume.wind_samples is not None else None
+            ),
             "section_center": self.scan.center.tolist(),
-            "downwind_m": float((self.scan.center - self.scan.source) @ self.scan.normal),
+            "downwind_m": float((self.scan.center - self.scan.source) @ self.scan.downwind),
             "slab": self.obs.slab.round(4).tolist(),
             "profile": self.reading.displayed.tolist(),
         }

@@ -9,6 +9,7 @@ from shutil import copyfile
 from threading import Event
 
 from .downwind import DownwindScanConfig, wind_targets
+from .scan import FixedSweep
 
 
 @contextmanager
@@ -48,6 +49,8 @@ def _sweep_mount(out, settings, controller_settings, reference, frame, direction
             if wind:
                 durations = [duration for _, _, duration in waypoints]
                 target_at = inputs.enter_context(wind_targets(wind, durations, cancel, log))
+            elif "fixed_scan" in motion:
+                target_at = FixedSweep(durations=[duration for _, _, duration in waypoints], **motion["fixed_scan"])
             if cancel.is_set():
                 raise InterruptedError("Damp run canceled before motion.")
 
@@ -64,7 +67,8 @@ def _sweep_mount(out, settings, controller_settings, reference, frame, direction
 
             with LoggedMount(port, timeout=.3) as mount:
                 control = Controller(mount, reference, positive_directions=directions, settings=controller_settings)
-                sweep(control, frame, waypoints, delta=delta, log=log, cancel=cancel, target_at=target_at)
+                sweep(control, frame, waypoints, delta=delta, log=log, cancel=cancel,
+                      target_at=target_at, stop_at_end=True)
             if cancel.is_set():
                 raise KeyboardInterrupt
         except InterruptedError as error:
@@ -97,3 +101,13 @@ def run_damp_sweep(out, settings, controller_settings, reference, frame, directi
     finally:
         summary["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
         write_summary()
+        coordinates = out / "mount-coordinates.jsonl"
+        if coordinates.is_file() and coordinates.stat().st_size:
+            try:
+                from plotting import generate_plots
+
+                generate_plots(out, script="plot_motion.py")
+            except Exception as error:
+                summary["motion_plot_error"] = str(error)
+                write_summary()
+                print(f"Motion plot unavailable. {error}", flush=True)

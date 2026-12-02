@@ -70,6 +70,7 @@ function updateTransport() {
       tracking: "Scanning",
       settling: "Settling",
       settled: "Release tail",
+      "duration elapsed": "Sweep time elapsed",
       "timed out": "Mount timeout",
       "at outlet": "At outlet",
       following: "Following plume",
@@ -183,6 +184,8 @@ async function restart() {
     $("#results").hidden = true;
     const follow = meta.config.mode === "follow";
     $("#live").dataset.mode = meta.config.mode;
+    $("#live").toggleAttribute("data-fixed-path", ["bowtie", "raster"].includes(meta.config.mode) ||
+      Boolean(meta.config.field_preview?.fixed_plane));
     $("#error-label").textContent = follow ? "Beam to centroid" : "Pointing error";
     $("#error-label").title = follow
       ? "Distance from the achieved ray to the simulated airborne mass centroid"
@@ -284,7 +287,9 @@ document.addEventListener("visibilitychange", () => {
 async function capturePreview() {
   if (!frame) throw new Error($("#error").textContent || "The preview could not start.");
   field.resize();
-  const horizon = Math.max(meta.duration + (meta.config.field_preview?.timeout_s ?? 30),
+  const preview = meta.config.field_preview;
+  const settle = meta.stop_at_end ? 0 : (preview?.timeout_s ?? 30);
+  const horizon = Math.max(meta.duration + settle,
     meta.config.release_s + meta.config.tail_s);
   const stride = Math.max(1, Math.ceil(Math.max(0.125, horizon / 110) / meta.period));
   while (true) {

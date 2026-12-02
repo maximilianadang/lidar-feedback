@@ -222,17 +222,18 @@ export class Field {
       segment(world, new THREE.Vector3(rear.x, base, rear.z), rear, 0.1, 0xa98769);
       segment(world, rear, source, cfg.outlet_radius_m, 0xe1ac6c);
     }
-    if (wind.lengthSq())
-      world.add(
-        new THREE.ArrowHelper(
-          wind.normalize(),
-          source.clone().add(new THREE.Vector3(0, 0.75, 0)),
-          this.span * 0.15,
-          ink.wind,
-          0.32,
-          0.17
-        )
+    this.windArrow = null;
+    if (wind.lengthSq() || cfg.field_preview?.wind_samples?.length) {
+      this.windArrow = new THREE.ArrowHelper(
+        wind.lengthSq() ? wind.normalize() : new THREE.Vector3(0, 0, 1),
+        source.clone().add(new THREE.Vector3(0, 0.75, 0)),
+        this.span * 0.15,
+        ink.wind,
+        0.32,
+        0.17
       );
+      world.add(this.windArrow);
+    }
     const [x0, x1, z0, z1] = meta.extent;
     this.section = new THREE.Group();
     this.section.visible = this.hasOutlet;
@@ -354,6 +355,12 @@ export class Field {
     }
     this.lower.rotation.y = frame.sample.lower_deg * deg;
     this.upper.rotation.z = -frame.sample.upper_deg * deg;
+    if (this.windArrow && frame.replay_wind_enu_m_s) {
+      const wind = xyz(frame.replay_wind_enu_m_s);
+      this.windArrow.visible = Boolean(wind.lengthSq());
+      document.querySelector("#wind-key").hidden = !this.windArrow.visible;
+      if (this.windArrow.visible) this.windArrow.setDirection(wind.normalize());
+    }
     if (this.outletTag) this.outletTag.textContent = this.outletStatus();
     this.section.position.copy(xyz(frame.section_center));
     if (this.autoFrame) this.fit(this.top, this.fitPlume);

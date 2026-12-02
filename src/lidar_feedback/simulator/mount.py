@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ..downwind import DownwindScanConfig, DownwindSweep
-from ..scan import ScanConfig, WindReading, _baseline_axes, _downwind, plan_scan
+from ..scan import SCAN_PATTERNS, FixedSweep, ScanConfig, WindReading, _baseline_axes, _downwind, _scan_plane, plan_scan
 from ..thies import WindSample
 from .config import PERIOD, Experiment
 from .policies import POLICIES
@@ -134,11 +134,15 @@ class Scan:
         self.source = np.asarray(cfg.source)
         east, north, _ = cfg.wind_enu_m_s
         speed = math.hypot(east, north)
+        calm_hold = cfg.field_preview is not None and cfg.mode == "downwind" and speed == 0
         bearing = math.degrees(math.atan2(east, north)) if speed else cfg.calm_bearing_deg
         # For calm or vertical-only wind the section bearing is an explicit site convention.
-        wind = WindReading(speed or 1.0, (bearing + 180) % 360)
+        wind = WindReading(speed, (bearing + 180) % 360)
+        if speed == 0 and cfg.mode != "bowtie":
+            wind = WindReading(1.0, (bearing + 180) % 360)
         de, dn = _downwind(wind)
-        self.normal = np.array([de, dn, 0.0])
+        self.downwind = np.array([de, dn, 0.0])
+        self.normal = self.downwind
         self.cross = np.array([dn, -de, 0.0])
         self.track = make_tracker(cfg, cfg.estimator) if cfg.mode == "follow" else None
         self.policy = cfg.scan_policy if self.track else None
@@ -162,46 +166,75 @@ class Scan:
         front, right, up = _baseline_axes(SimpleNamespace(**site))
         self.axes = np.array([front, right, -np.asarray(up)])
         self.origin = (0.0, 0.0)
+        preview = cfg.field_preview
+        self.targets = np.array(preview.target_samples) if preview and preview.target_samples else None
         if cfg.start_pointing == "outlet" and cfg.separation_m > 0:
             self.origin = self.angles_to(self.source)
             if self.origin is None:
                 raise ValueError(
                     "The outlet is outside the saved baseline's front-facing workspace. Adjust the baseline azimuth."
                 )
+        if preview and preview.mount_samples:
+            self.origin = pointing(body_ray(*preview.mount_samples[0][1:]))
         self.live = None
+        self.fixed = None
         self.path = []
         if self.track:
             self.duration = cfg.release_s + cfg.tail_s
             self.path = [self.track.position(t).tolist() for t in np.linspace(0.0, self.duration, 25)]
             return
-        if cfg.mode == "raster":
-            heights = ((0.0,) if cfg.rows == 1 else
-                       tuple(map(float, np.linspace(-cfg.height_span_m / 2, cfg.height_span_m / 2, cfg.rows))))
-            raster = ScanConfig(
+        use_outlet_floor = False
+        if cfg.mode in SCAN_PATTERNS:
+            heights = (0.0, cfg.height_span_m)
+            if cfg.mode == "raster":
+                heights = ((0.0,) if cfg.rows == 1 else
+                           tuple(map(float, np.linspace(*heights, cfg.rows))))
+            fixed_scan = ScanConfig(
                 **site, downwind_m=cfg.section_m, width_m=cfg.width_m, height_offsets_m=heights,
                 samples_per_row=cfg.columns, approach_duration_s=cfg.approach_s,
-                segment_duration_s=cfg.segment_s,
+                segment_duration_s=cfg.segment_s, pattern=cfg.mode,
             )
-            points = plan_scan(raster, wind)
+            points = plan_scan(fixed_scan, wind)
+            center, (east, north) = _scan_plane(fixed_scan, wind, cfg.source, self.lidar)
+            self.center = np.array([*center[:2], center[2] + (min(heights) + max(heights)) / 2])
+            self.normal = np.array([east, north, 0.0])
+            self.cross = np.array([north, -east, 0.0])
             self.path = [p.position_enu_m for p in points]
             rows = [(p.azimuth_deg, p.elevation_deg, p.duration_s) for p in points]
+            use_outlet_floor = True
         elif cfg.mode == "csv":
             rows = _csv_targets(cfg.path_csv)
+            if cfg.field_preview:
+                plane = cfg.field_preview.fixed_plane
+                if plane:
+                    self.center = np.array(plane.center)
+                    self.normal = np.array(plane.normal)
+                    self.cross = np.array([self.normal[1], -self.normal[0], 0.0])
+                    self.path = list(plane.path)
+                    use_outlet_floor = plane.outlet_floor
         else:
             downwind = DownwindScanConfig(
                 **site, near_m=cfg.near_m, far_m=cfg.far_m, wind_port="simulation"
             )
             durations = [cfg.approach_s, cfg.traverse_s] if cfg.approach_s else [cfg.traverse_s]
-            self.live = DownwindSweep(downwind, durations, lambda: WindSample(monotonic(), wind))
-            self.path = [self.live.position(t, wind) for t in (0, cfg.approach_s + cfg.traverse_s)]
+            scan_wind = WindReading(0) if calm_hold else wind
+            self.live = DownwindSweep(downwind, durations, lambda: WindSample(monotonic(), scan_wind))
+            if not calm_hold:
+                upwind = preview.aim_upwind if preview else None
+                self.path = [self.live.position(t, scan_wind, upwind=upwind) for t in (0, sum(durations))]
+                self.center = np.mean(self.path, axis=0)
             # The downwind target moves in world coordinates during the traverse.
             rows = [(0.0, 0.0, duration) for duration in durations]
+        if use_outlet_floor and self.targets is None:
+            self.fixed = FixedSweep(self.source, self.lidar, (front, right, up), self.path,
+                                    [row[2] for row in rows])
         self.times = np.cumsum([0.0, *(row[2] for row in rows)])
-        self.duration = float(self.times[-1])
+        self.duration = (preview.recorded_until_s if preview and preview.recorded_until_s is not None
+                         else float(self.times[-1]))
         self.angles = np.array(
             [self.origin, *(pointing(body_ray(*self.solve(az, el))) for az, el, _ in rows)]
         )
-        if self.live:
+        if self.live and not (preview and preview.mount_samples):
             # Reject unreachable endpoints before starting the clock.
             for pos in self.path:
                 offset = np.asarray(pos) - self.lidar
@@ -216,6 +249,9 @@ class Scan:
         return offset(self.cfg, t - self.policy_start_s) if offset else 0.0
 
     def target(self, t):
+        if self.targets is not None:
+            index = np.searchsorted(self.targets[:, 0], t, side="right") - 1
+            return tuple(self.targets[index, 1:]) if index >= 0 else self.origin
         if self.track:
             if t <= 0 or not self.cfg.has_release:
                 return self.origin
@@ -237,7 +273,9 @@ class Scan:
                     return angles
             return self.angles_to(lead_center) or current
         if self.live:
-            return self.live(min(t, self.duration), self.origin)
+            return self.live(min(t, self.duration), self.origin) or self.origin
+        if self.fixed:
+            return self.fixed(t, self.origin)
         return tuple(float(np.interp(t, self.times, column)) for column in self.angles.T)
 
     def angles_to(self, position):

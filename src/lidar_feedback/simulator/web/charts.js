@@ -57,10 +57,11 @@ function format(x) {
 
 export function drawCharts(meta, frame, trail) {
   if (!meta || !frame) return;
+  const fixedPlane = meta.config.field_preview?.fixed_plane;
   const field = plot(
     document.querySelector("#section-chart"),
     meta.extent,
-    "Crosswind (m)",
+    meta.config.mode === "bowtie" || fixedPlane ? "Across scan plane (m)" : "Crosswind (m)",
     "Height offset (m)",
     true
   );
@@ -77,7 +78,7 @@ export function drawCharts(meta, frame, trail) {
       ctx.fillRect(px(x0 + x * dx), py(y0 + (z + 1) * dy), px(x0 + dx) - px(x0) + 0.3, py(y0) - py(y0 + dy) + 0.3);
     })
   );
-  if (meta.config.mode === "raster") {
+  if (meta.config.mode === "bowtie" || meta.config.mode === "raster" || fixedPlane) {
     ctx.beginPath();
     ctx.strokeStyle = ink.raster;
     ctx.setLineDash([3, 4]);

@@ -75,7 +75,7 @@
               <li title="Where the commanded beam crosses the section"><i class="square" data-ink="commandedHit"></i>Commanded hit</li>
               <li data-follow title="The plume centroid estimated by the active tracker"><i class="cross" data-ink="center"></i>Estimated center</li>
               <li title="Previous achieved beam intersections in cross-section coordinates"><i class="line" data-ink="trail"></i>Hit trail</li>
-              <li data-raster><i class="dash" data-ink="raster"></i>Planned raster</li>
+              <li data-fixed-scan><i class="dash" data-ink="raster"></i>Planned path</li>
               <li data-sweep title="Commanded flank-to-flank span at the estimated center height"><i class="dash" data-ink="sweep"></i>Sweep span</li>
               <li data-sweep title="Crosswind bins sampled by the achieved beam in the past half-cycle"><i class="bar" data-ink="sampled"></i>Sampled bins</li>
             </ul>
@@ -120,6 +120,7 @@
               <label class="stack">Scan pattern
                 <select name="mode">
                   <option value="follow">Follow plume</option>
+                  <option value="bowtie">Bowtie</option>
                   <option value="raster">Crosswind raster</option>
                   <option value="downwind">Near-to-far downwind</option>
                   <option value="csv">Mount path CSV</option>
@@ -134,7 +135,7 @@
                 <label title="Centroid transport error growth per axis"><span>Transport σ <small>m/√s</small></span><input name="process_sigma_m_sqrt_s" type="number" min="0" step="any" required /></label>
                 <label title="Standard deviation of a centroid range measurement"><span>Range σ <small>m</small></span><input name="range_sigma_m" type="number" min="0" step="any" required /></label>
               </fieldset>
-              <fieldset data-modes="raster downwind csv" aria-label="Starting orientation" hidden>
+              <fieldset data-modes="bowtie raster downwind csv" aria-label="Starting orientation" hidden>
                 <label class="stack">Initial pointing<select name="start_pointing"><option value="outlet">Outlet</option><option value="baseline">Saved baseline</option></select></label>
               </fieldset>
               <fieldset data-modes="csv" aria-label="Mount path" hidden>
@@ -192,16 +193,18 @@
                 <label><span>Flank span <small>m</small></span><input name="flank_span_m" type="number" step="any" min="0" required /></label>
                 <label><span>Full sweep cycle <small>s</small></span><input name="flank_period_s" type="number" step="any" min="0" required /></label>
               </fieldset>
-              <fieldset data-modes="raster downwind csv" aria-label="Section position" hidden>
+              <fieldset data-modes="bowtie raster downwind csv" aria-label="Section position" hidden>
                 <label><span>Section offset <small>m</small></span><input name="section_m" type="number" min="0" step="any" required /></label>
               </fieldset>
-              <fieldset data-modes="raster downwind" aria-label="Approach timing" hidden>
+              <fieldset data-modes="bowtie raster downwind" aria-label="Approach timing" hidden>
                 <label><span>Approach <small>s</small></span><input name="approach_s" type="number" min="0" step="any" required /></label>
               </fieldset>
               <fieldset data-modes="raster" aria-label="Crosswind raster" hidden>
                 <h4>Crosswind raster</h4>
                 <label><span>Rows</span><input name="rows" type="number" min="1" max="101" required /></label>
                 <label><span>Points per row</span><input name="columns" type="number" min="2" max="101" required /></label>
+              </fieldset>
+              <fieldset data-modes="bowtie raster" aria-label="Scan timing" hidden>
                 <label><span>Segment time <small>s</small></span><input name="segment_s" type="number" min="0" step="any" required /></label>
               </fieldset>
               <fieldset data-modes="downwind" aria-label="Downwind traverse" hidden>

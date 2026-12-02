@@ -115,10 +115,10 @@ def _cleanup_on_signal():
             signal.signal(sig, handler)
 
 
-def export_viewer(experiment, output):
+def export_viewer(experiment, output, *, kind="preview"):
     """Run one normal viewer session to completion and release its local processes."""
-    gif = output / "scan-preview.gif"
-    log = output / "logs/preview-browser.log"
+    gif = output / f"scan-{kind}.gif"
+    log = output / f"logs/{kind}-browser.log"
     with _cleanup_on_signal(), TemporaryDirectory(dir=output, prefix=".capture-") as directory:
         staging = Path(directory).resolve()
         capture = Capture(staging)

@@ -1,7 +1,8 @@
-"""Acquire one wind reading using the adjacent data_stream Thies reader."""
+"""Read horizontal wind from a Thies anemometer."""
 
 from __future__ import annotations
 
+import argparse
 import sys
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass
@@ -13,6 +14,9 @@ from threading import Event, Thread
 from time import monotonic
 
 from .scan import WindReading
+
+
+DEFAULT_READER = Path(__file__).resolve().parents[2] / ".deps/data_stream/thies3d_reader.py"
 
 
 def _load_reader(path: Path):
@@ -37,7 +41,7 @@ def _hex_byte(text: str, name: str) -> int:
     return int(text, 16)
 
 
-def _wind_fields(raw: str, reader) -> tuple[float, float, str]:
+def _wind_fields(raw: str, reader) -> tuple[float, float | None, str]:
     if ";" in raw:
         fields = raw.split(";")
         if len(fields) not in (6, 7):
@@ -46,13 +50,14 @@ def _wind_fields(raw: str, reader) -> tuple[float, float, str]:
         payload = raw[: -len(checksum)]
         if reduce(xor, payload.encode("ascii"), 0) != _hex_byte(checksum, "checksum"):
             raise ValueError("Thies telegram checksum mismatch")
-        return float(fields[0]), float(fields[1]), status
+        speed = float(fields[0])
+        return speed, float(fields[1]) if speed != 0 else None, status
 
     data = reader.parse_telegram(raw) or {}
     speed = data.get("wind_speed_horizontal")
     direction = data.get("wind_dir_azimuth")
     status = data.get("status")
-    if speed is None or direction is None or not isinstance(status, str):
+    if speed is None or not isinstance(status, str):
         raise ValueError("Thies telegram lacks a horizontal speed, azimuth, or status")
     return speed, direction, status
 
@@ -64,13 +69,19 @@ def _validate_serial(baud: int, north_deg: float) -> None:
         raise ValueError("wind baud rate must be a positive integer")
 
 
-def _decode(raw: str, reader, north_deg: float) -> WindReading:
+def _verified_wind(raw: str, reader) -> WindReading:
     speed, direction, status = _wind_fields(raw, reader)
     # The low bit and bit 5 report general and static malfunctions.
     if _hex_byte(status, "status") & 0x21:
         raise ValueError(f"Thies reports a measurement fault (status {status})")
-    reading = WindReading(speed, direction)
-    return WindReading(reading.speed_m_s, (reading.wind_from_deg + north_deg) % 360)
+    return WindReading(speed, direction)
+
+
+def _decode(raw: str, reader, north_deg: float) -> WindReading:
+    reading = _verified_wind(raw, reader)
+    if reading.wind_from_deg is not None:
+        return WindReading(reading.speed_m_s, (reading.wind_from_deg + north_deg) % 360)
+    return reading
 
 
 def read_thies_wind(path: Path, port: str, baud: int, north_deg: float) -> WindReading:
@@ -145,3 +156,37 @@ def stream_thies_wind(path: Path, port: str, baud: int, north_deg: float):
         finally:
             stop.set()
             thread.join(timeout=1)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Print horizontal wind speed and bearing from the Thies.")
+    parser.add_argument("--port", default="/dev/ttyUSB0", help="Thies serial port (default: /dev/ttyUSB0)")
+    parser.add_argument("--baud", type=int, default=9600, help="Thies serial baud rate (default: 9600)")
+    parser.add_argument("--watch", action="store_true", help="Print readings continuously until Ctrl+C")
+    args = parser.parse_args(argv)
+    try:
+        _validate_serial(args.baud, 0)
+        reader = _load_reader(DEFAULT_READER)
+        with redirect_stdout(sys.stderr):
+            serial_port = reader.open_port(args.port, args.baud)
+        with serial_port:
+            while True:
+                raw = reader.read_telegram(serial_port)
+                if raw is None:
+                    raise ValueError(f"no Thies telegram received from {args.port}")
+                reading = _verified_wind(raw, reader)
+                if reading.wind_from_deg is None:
+                    print("Wind 0.00 m/s (calm)", flush=True)
+                else:
+                    print(f"Wind {reading.speed_m_s:.2f} m/s from {reading.wind_from_deg:g}° "
+                          "(sensor frame)", flush=True)
+                if not args.watch:
+                    return 0
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"{parser.prog}: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

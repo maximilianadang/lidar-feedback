@@ -1,0 +1,17 @@
+{
+  "mode": "bowtie",
+  "start_pointing": "baseline",
+  "separation_m": 2.7,
+  "baseline_azimuth_deg": 0,
+  "section_m": 5,
+  "width_m": 2.4,
+  "height_span_m": 1.6,
+  "approach_s": 20,
+  "segment_s": 10,
+  "wind_enu_m_s": [0.7, 0, 0],
+  "outlet_velocity_enu_m_s": [0, 0, 1],
+  "release_s": 60,
+  "tail_s": 0,
+  "mass_rate_mg_s": 1000,
+  "parcels": 1800
+}
