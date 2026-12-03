@@ -102,6 +102,7 @@ def _downwind_experiment(config, wind, durations, preview):
     outlet, lidar, _ = _site_geometry(config)
     duration = sum(durations)
     approach = durations[0] if len(durations) > 1 else 0.0
+    preview = replace(preview, traverse_height_m=config.height_m)
     scene = _wind_scene(config, wind, outlet, lidar, preview.recorded_until_s or duration, preview)
     return Experiment(mode="downwind", section_m=(config.near_m + config.far_m) / 2,
                       near_m=config.near_m, far_m=config.far_m,

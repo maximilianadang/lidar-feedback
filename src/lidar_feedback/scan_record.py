@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import NamedTuple
 
-from .scan import ScanConfig, WindReading, _aim_upwind, _lift_scan, _scan_plane, _scan_positions, _site_geometry
+from .scan import ScanConfig, WindReading, _fixed_plan, _lift_scan, _scan_plane, _scan_positions, _site_geometry
 
 
 class SavedScan(NamedTuple):
@@ -20,10 +20,11 @@ def scan_record_path(csv_path):
     return Path(csv_path).with_suffix(".scan.json")
 
 
-def scan_record(config, wind, csv_source):
-    outlet, lidar, _ = _site_geometry(config)
+def scan_record(config, wind, csv_source, *, aim_upwind=None):
+    if aim_upwind is None:
+        aim_upwind = _fixed_plan(config, wind).aim_upwind
     return dict(geometry=asdict(_lift_scan(config)), wind=asdict(wind),
-                aim_upwind=_aim_upwind(wind, outlet, lidar), outlet_floor=True,
+                aim_upwind=aim_upwind, outlet_floor=True,
                 csv_sha256=sha256(csv_source.encode()).hexdigest())
 
 

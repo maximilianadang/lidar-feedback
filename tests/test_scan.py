@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from lidar_feedback import ScanConfig, WindReading, plan_scan
 from lidar_feedback.cli import main
+from lidar_feedback.scan import FixedSweep, _site_geometry
 from lidar_feedback.scan_record import fixed_scan_geometry, read_scan_record, scan_record, scan_record_path
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "examples/cross-section.json"
@@ -25,7 +26,7 @@ class ScanTests(unittest.TestCase):
         for bearing, center in [(180, (0, 30)), (270, (10, 20))]:
             with self.subTest(bearing=bearing):
                 points = plan_scan(config, WindReading(0.6, bearing))
-                self.assertEqual([point.duration_s for point in points], [20, 5, 5, 5, 5])
+                self.assertEqual([point.duration_s for point in points], [5] * 5)
                 length = math.hypot(*center)
                 normal = tuple(coord / length for coord in center)
                 offsets = [(-3, 1.5), (3, 2.5), (3, 1.5), (-3, 2.5), (-3, 1.5)]
@@ -47,7 +48,7 @@ class ScanTests(unittest.TestCase):
         ):
             self.assertAlmostEqual(points[index].position_enu_m[1], expected[0])
             self.assertAlmostEqual(points[index].position_enu_m[2], expected[1])
-        self.assertEqual([point.duration_s for point in points], [20] + [5] * 14)
+        self.assertEqual([point.duration_s for point in points], [5] * 15)
 
     def test_arbitrary_direction_places_all_points_in_plane(self):
         bearing = 131
@@ -95,7 +96,7 @@ class ScanTests(unittest.TestCase):
         rows = list(csv.reader(io.StringIO(output.getvalue())))
         self.assertEqual(rows[0], ["az", "el", "duration"])
         self.assertEqual(len(rows), 6)
-        self.assertEqual(float(rows[1][2]), 20)
+        self.assertEqual(float(rows[1][2]), 5)
         self.assertEqual(readings.readline(), "unused\n")
 
     def test_cli_aims_at_a_cross_section_relative_to_the_outlet_range(self):
@@ -140,7 +141,7 @@ class ScanTests(unittest.TestCase):
                 main(args)
             self.assertEqual(path.read_text(), saved)
 
-    def test_wind_toward_lidar_mirrors_bowtie_to_the_upwind_side(self):
+    def test_bowtie_mirrors_when_downwind_corners_leave_the_forward_region(self):
         config = ScanConfig(**(json.loads(CONFIG_PATH.with_name("cross-section-range.json").read_text()) |
                                dict(outlet_range_m=2.7, downwind_m=5, width_m=2.4)))
         points = plan_scan(config, WindReading(1.4, 47))
@@ -148,6 +149,41 @@ class ScanTests(unittest.TestCase):
         self.assertAlmostEqual(center[0], 5 * math.sin(math.radians(47)))
         self.assertAlmostEqual(center[1], 2.7 + 5 * math.cos(math.radians(47)))
         self.assertLess(max(abs(point.azimuth_deg) for point in points), 41)
+
+    def test_cli_keeps_the_near_crosswind_bowtie_on_the_plume_side(self):
+        with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()) as errors:
+            path = Path(directory) / "bowtie.csv"
+            args = [str(CONFIG_PATH.with_name("cross-section-range.json")), "--outlet-range-m", "2.82",
+                    "--downwind-m", "1", "--width-m", "2.4", "--height-m", "0.5",
+                    "--approach-s", "8", "--output", str(path)]
+            with patch("sys.stdin", io.StringIO('{"speed_m_s": 0.6, "wind_from_deg": 82}\n')):
+                self.assertEqual(main(args), 0)
+            motion = {"path": path, "csv_source": path.read_text()}
+            saved = read_scan_record(motion)
+            self.assertFalse(saved.aim_upwind)
+            self.assertEqual(saved.config.approach_duration_s, 8)
+            self.assertEqual([float(row["duration"]) for row in csv.DictReader(io.StringIO(motion["csv_source"]))],
+                             [8, 5, 5, 5, 5])
+            self.assertNotIn("upwind mirror", errors.getvalue())
+            points = fixed_scan_geometry(motion)["points"]
+            center = tuple((a + b) / 2 for a, b in zip(points[0], points[1]))
+            self.assertAlmostEqual(center[0], -math.sin(math.radians(82)))
+            self.assertAlmostEqual(center[1], 2.82 - math.cos(math.radians(82)))
+            self.assertEqual(min(point[2] for point in points), 0.5)
+            self.assertEqual(max(point[2] for point in points), 1.5)
+
+    def test_fixed_start_accepts_one_readback_step_below_zero_and_aims_at_floor(self):
+        config = ScanConfig(outlet_range_m=2.82, downwind_m=1, width_m=2.4, height_offsets_m=(0, 1),
+                            approach_duration_s=20, segment_duration_s=5)
+        points = plan_scan(config, WindReading(.5, 82))
+        sweep = FixedSweep(*_site_geometry(config), [p.position_enu_m for p in points],
+                           [p.duration_s for p in points])
+        with self.assertRaisesRegex(ValueError, "starts below outlet height"):
+            sweep(0, (0, -.02))
+        origin = (0, -1 / 240)
+        self.assertEqual(sweep(0, origin), (0, 0))
+        for elapsed in range(41):
+            self.assertGreaterEqual(sweep(elapsed, origin)[1], 0)
 
     def test_fixed_motion_requires_matching_geometry_and_rejects_old_below_outlet_plan(self):
         config = replace(self.config, height_offsets_m=(-.5, .5))

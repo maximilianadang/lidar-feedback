@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ..downwind import DownwindScanConfig, DownwindSweep
-from ..scan import SCAN_PATTERNS, FixedSweep, ScanConfig, WindReading, _baseline_axes, _downwind, _scan_plane, plan_scan
+from ..scan import SCAN_PATTERNS, FixedSweep, ScanConfig, WindReading, _baseline_axes, _downwind, _fixed_plan
 from ..thies import WindSample
 from .config import PERIOD, Experiment
 from .policies import POLICIES
@@ -194,13 +194,14 @@ class Scan:
                 samples_per_row=cfg.columns, approach_duration_s=cfg.approach_s,
                 segment_duration_s=cfg.segment_s, pattern=cfg.mode,
             )
-            points = plan_scan(fixed_scan, wind)
-            center, (east, north) = _scan_plane(fixed_scan, wind, cfg.source, self.lidar)
+            plan = _fixed_plan(fixed_scan, wind)
+            center = plan.center
+            east, north = plan.normal
             self.center = np.array([*center[:2], center[2] + (min(heights) + max(heights)) / 2])
             self.normal = np.array([east, north, 0.0])
             self.cross = np.array([north, -east, 0.0])
-            self.path = [p.position_enu_m for p in points]
-            rows = [(p.azimuth_deg, p.elevation_deg, p.duration_s) for p in points]
+            self.path = [p.position_enu_m for p in plan.waypoints]
+            rows = [(p.azimuth_deg, p.elevation_deg, p.duration_s) for p in plan.waypoints]
             use_outlet_floor = True
         elif cfg.mode == "csv":
             rows = _csv_targets(cfg.path_csv)
@@ -214,7 +215,8 @@ class Scan:
                     use_outlet_floor = plane.outlet_floor
         else:
             downwind = DownwindScanConfig(
-                **site, near_m=cfg.near_m, far_m=cfg.far_m, wind_port="simulation"
+                **site, near_m=cfg.near_m, far_m=cfg.far_m, wind_port="simulation",
+                height_m=preview.traverse_height_m if preview else 0.0,
             )
             durations = [cfg.approach_s, cfg.traverse_s] if cfg.approach_s else [cfg.traverse_s]
             scan_wind = WindReading(0) if calm_hold else wind

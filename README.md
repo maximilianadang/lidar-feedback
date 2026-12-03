@@ -78,6 +78,8 @@ Start with the beam at the saved outlet zero. This example uses a 20 m slant ran
 
 `lidar-sweep` sends a mount stop when the scheduled motion ends, even if the beam is still catching up. The schedule includes any approach plus the traverse, or the sum of the CSV waypoint durations. Wet runs then drain and save buffered LiDAR data.
 
+Both scan types default to a 3°/s per-joint speed limit. With an Astromount checkout that supports 6°/s, add `--speed-limit 6` to `lidar-sweep` to use that cap.
+
 Both scan types save their results under `output/`. Wet runs save lidarmeasure’s `waterfall.png` from recorded returns. Dry runs save `scan-preview.gif`. Damp and wet runs save `scan-replay.gif` with the recorded beam and modeled plume. The lidar-sim viewer closes after export.
 
 **Preview using one fresh wind reading.**
@@ -109,13 +111,14 @@ Press **Ctrl+C** once to stop mount motion and LiDAR capture. Wait for `COMPLETE
 | Add these flags | Effect |
 | --- | --- |
 | `--near-m 2 --approach-s 5` | Start 2 m downwind after a 5 s approach. Both default to zero for flag-set timing. |
+| `--height-m 0.5` | Aim 0.5 m above the outlet during the traverse. |
 | `--speed-limit 1` | Cap each mount joint at 1°/s. |
 | `--wind-north-deg 270` | Set the clockwise offset from the zero beam's horizontal heading to sensor north. The example is for a due-east beam and true-north wind readings. |
 | `--baseline-elevation-deg`, `--baseline-roll-deg` | Set a tilted or rolled zero. Elevation is positive up and roll is positive right-side down. |
 
-The traverse aims at outlet height and pivots with the wind. Start at the saved outlet zero. A start pointed below the outlet at its measured range is rejected. Wet sweeps start after the first valid LiDAR batch and a fresh wind reading. Calm wind holds the mount, and stale wind stops the sweep.
+The traverse aims at outlet height by default and pivots with the wind. Start at the saved outlet zero. A start pointed below the outlet at its measured range is rejected. Wet sweeps start after the first valid LiDAR batch and a fresh wind reading. Calm wind holds the mount, and stale wind stops the sweep.
 
-When wind blows toward the LiDAR, both scan types aim the same distance **upwind of the outlet**. The GIF still shows the plume drifting with the measured wind. A live sweep holds position while a wind change would switch the scan side.
+Both scan types follow the plume downwind while every target stays in front of the mount. If that path would reach the side or rear, they try the same distance **upwind of the outlet**. A live sweep holds position while a wind change would switch the scan side. The GIF shows the plume drifting with the measured wind.
 
 Use `--wind-scan` to load geometry and the anemometer port from a JSON such as [`examples/downwind-range.json`](examples/downwind-range.json). With `--wind-scan`, `--path` supplies CSV timing and the anemometer supplies the target angles. A single row sets traverse seconds. With multiple rows, the first sets the approach and the rest sum to the traverse.
 
@@ -124,6 +127,8 @@ Use `--wind-scan` to load geometry and the anemometer port from a JSON such as [
 Pass the measured slant range to the outlet with `--outlet-range-m`. Run a whole line each time to read the anemometer once and save a new bowtie and its wind sample before starting the sweep. Wet and damp runs reject an absolute waypoint CSV with a target behind the outlet zero.
 
 The lowest row is at or above outlet height. Negative offsets raise the whole pattern to the outlet floor while preserving its height span. Wet and damp fixed scans require the generated CSV and its matching `.scan.json` to interpolate the path in 3D. Regenerate an older plan that aimed below the outlet.
+
+The default bowtie schedules 5 s to approach the first corner, then 5 s per leg. Add `--approach-s 10` to `lidar-feedback` to give the first corner more time. The mount moves on to the next leg when the approach time expires.
 
 **Damp run.** `--downwind-m 5` sets the center from the outlet, `--width-m 2.4` sets the full width, and `--speed-limit 3` caps each joint at 3°/s. `--damp-run` moves the mount with LiDAR acquisition off and saves `scan-replay.gif` with the measured beam and simulated plume.
 
@@ -142,6 +147,8 @@ The lowest row is at or above outlet height. Negative offsets raise the whole pa
 ```bash
 .venv/bin/lidar-feedback examples/cross-section-range.json --wind-port /dev/ttyUSB0 --outlet-range-m 2.7 --downwind-m 5 --width-m 2.4 --output output/bowtie-5m-downwind-2.4m-wide-fresh.csv && .venv/bin/lidar-sweep --path output/bowtie-5m-downwind-2.4m-wide-fresh.csv --speed-limit 3
 ```
+
+Add `--height-m 0.5` to `lidar-feedback` to set the lower edge 0.5 m above the outlet. The default 1 m bowtie then spans 0.5–1.5 m above the outlet.
 
 Add `--wind-north-deg` to `lidar-feedback` to set the sensor heading offset. Add `--kp 1` to `lidar-sweep` to try a higher pointing gain.
 
@@ -190,12 +197,18 @@ Serial wind input uses `.deps/data_stream` and `pyserial`. For surveyed setups, 
 
 ## Replot a field recording
 
-Live field captures write their data to `../lidarmeasure/output/` by default. Use the saved run folder for a specific capture.
+Live field captures write their data to `../lidarmeasure/output/` by default.
 
 **Replot the newest saved capture with detector data.**
 
 ```bash
 (cd ../lidarmeasure && /usr/bin/python3 -I plot_waterfall.py)
+```
+
+**Pass a run folder to replot that capture’s waterfall.** Replace the example folder with your run.
+
+```bash
+(cd ../lidarmeasure && /usr/bin/python3 -I plot_waterfall.py output/20261202T004351238337Z-measurement)
 ```
 
 **Add `--subtract-background` to save a background-subtracted waterfall.**

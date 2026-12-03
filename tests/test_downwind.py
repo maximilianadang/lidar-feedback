@@ -68,7 +68,7 @@ class DownwindTests(unittest.TestCase):
             self.assertAlmostEqual(sweep.position(5, wind.reading)[2], 10)
         reader.assert_called_once_with(Path(config.wind_reader), "/dev/test", 9600, 90)
 
-    def test_live_scan_mirrors_approaching_wind_and_holds_on_side_change(self):
+    def test_live_scan_mirrors_rearward_path_and_holds_on_side_change(self):
         config = DownwindScanConfig(outlet_range_m=2.7, far_m=5, wind_port="/dev/test")
         sample = WindSample(100, WindReading(1.4, 47))
         sweep = DownwindSweep(config, [5], lambda: sample)
@@ -80,6 +80,17 @@ class DownwindTests(unittest.TestCase):
             sample = WindSample(100.2, WindReading(1.4, 0))
             self.assertAlmostEqual(sweep(5, (0, 0))[0], 0)
 
+    def test_live_scan_keeps_forward_path_downwind_in_slightly_approaching_wind(self):
+        config = DownwindScanConfig(outlet_range_m=2.82, far_m=1, wind_port="/dev/test")
+        wind = WindReading(.6, 82)
+        sweep = DownwindSweep(config, [5], lambda: WindSample(100, wind))
+        with patch("lidar_feedback.downwind.monotonic", return_value=100):
+            self.assertAlmostEqual(sweep(0, (0, 0))[0], 0)
+            east = -math.sin(math.radians(82))
+            north = 2.82 - math.cos(math.radians(82))
+            self.assertAlmostEqual(sweep(5, (0, 0))[0], math.degrees(math.atan2(east, north)))
+        self.assertFalse(sweep.aim_upwind)
+
     def test_live_scan_rejects_start_below_outlet_even_in_calm(self):
         config = DownwindScanConfig(outlet_range_m=2.7, far_m=5, wind_port="/dev/test",
                                    baseline_elevation_deg=-18, baseline_roll_deg=30)
@@ -87,7 +98,7 @@ class DownwindTests(unittest.TestCase):
         with patch("lidar_feedback.downwind.monotonic", return_value=100):
             with self.assertRaisesRegex(ValueError, "starts below outlet height"):
                 sweep(0, (0, -1))
-            self.assertIsNone(sweep(0, (0, 0)))
+            self.assertIsNone(sweep(0, (0, -1 / 240)))
 
     def test_live_calm_holds_and_light_wind_uses_the_existing_schedule(self):
         sample = WindSample(100, WindReading(0))
