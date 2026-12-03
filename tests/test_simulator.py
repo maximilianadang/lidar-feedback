@@ -343,6 +343,20 @@ class FieldPreviewTests(unittest.TestCase):
         sim.advance()
         np.testing.assert_allclose(sim.frame()["replay_wind_enu_m_s"], (0, 1, 0))
 
+    def test_field_preview_uses_the_configured_traverse_height_above_the_outlet(self):
+        motion = {
+            "targets": [{"duration_s": 2}, {"duration_s": 5}],
+            "wind_scan": {"outlet_range_m": 2.82, "far_m": 1, "wind_port": "/dev/test", "height_m": .5},
+        }
+        with patch("lidar_feedback.downwind.stream_thies_wind",
+                   return_value=nullcontext(lambda: WindSample(monotonic(), WindReading(.6, 82)))):
+            cfg = field_experiment(motion, self.controller, None)
+        sim = Simulation(Experiment(**json.loads(json.dumps(asdict(cfg)))))
+        for point in sim.scan.path:
+            self.assertAlmostEqual(point[2] - cfg.source[2], .5)
+        self.assertAlmostEqual(sim.scan.target(1)[1], math.degrees(math.atan2(.25, 2.82)))
+        self.assertAlmostEqual(sim.scan.target(2)[1], math.degrees(math.atan2(.5, 2.82)))
+
     def test_calm_field_preview_holds_for_the_full_traverse(self):
         motion = {
             "targets": [{"duration_s": .35}],

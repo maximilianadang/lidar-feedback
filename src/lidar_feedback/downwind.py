@@ -9,7 +9,7 @@ from pathlib import Path
 from time import monotonic
 
 from .scan import (
-    Vector, WindReading, _aim_upwind, _finite, _interpolate_position, _outlet_height_start,
+    Vector, WindReading, _finite, _in_forward_half, _interpolate_position, _outlet_height_start,
     _pointing, _scan_direction, _site_geometry, _validate_site,
 )
 from .thies import DEFAULT_READER, _validate_serial, stream_thies_wind
@@ -30,6 +30,7 @@ class DownwindScanConfig:
     max_wind_age_s: float = 2.0
     wind_reader: str = str(DEFAULT_READER)
     outlet_range_m: float | None = None
+    height_m: float = 0.0
 
     def __post_init__(self) -> None:
         _validate_site(self)
@@ -37,6 +38,9 @@ class DownwindScanConfig:
         _finite("far_m", self.far_m)
         if not 0 <= self.near_m < self.far_m:
             raise ValueError("require 0 <= near_m < far_m")
+        _finite("height_m", self.height_m)
+        if self.height_m < 0:
+            raise ValueError("height_m must be nonnegative")
         if not isinstance(self.wind_port, str) or not self.wind_port:
             raise ValueError("wind_port must be a serial device path")
         if not isinstance(self.wind_reader, str) or not self.wind_reader:
@@ -70,11 +74,22 @@ class DownwindSweep:
     def position(self, elapsed_s: float, wind: WindReading, *, upwind=None) -> Vector:
         fraction = min(1.0, max(0.0, (elapsed_s - self.approach_s) / self.sweep_s))
         distance = self.config.near_m + fraction * (self.config.far_m - self.config.near_m)
-        east, north, up = self.outlet
         if upwind is None:
-            upwind = _aim_upwind(wind, self.outlet, self.lidar)
+            upwind = self._select_side(wind)
+        return self._offset(distance, wind, upwind)
+
+    def _offset(self, distance, wind, upwind):
+        east, north, up = self.outlet
         aim_east, aim_north = _scan_direction(wind, upwind)
-        return east + distance * aim_east, north + distance * aim_north, up
+        return east + distance * aim_east, north + distance * aim_north, up + self.config.height_m
+
+    def _select_side(self, wind):
+        # A straight traverse stays forward if both of its endpoints do.
+        for upwind in (False, True):
+            if all(_in_forward_half(self._offset(distance, wind, upwind), self.lidar, self.axes[0])
+                   for distance in (self.config.near_m, self.config.far_m)):
+                return upwind
+        raise ValueError("The live scan extends outside the forward half of the outlet zero on either side.")
 
     def __call__(self, elapsed_s: float, origin: tuple[float, float]) -> tuple[float, float] | None:
         """Return pointing angles, or request a hold while the wind is calm."""
@@ -84,7 +99,7 @@ class DownwindSweep:
         if self.start is None:
             self.start = _outlet_height_start(origin, self.outlet, self.lidar, self.axes)
         wind = sample.reading
-        upwind = _aim_upwind(wind, self.outlet, self.lidar) if wind.wind_from_deg is not None else None
+        upwind = self._select_side(wind) if wind.wind_from_deg is not None else None
         if self.aim_upwind is None:
             self.aim_upwind = upwind
         if self.log and sample.received_at != self.last_wind_at:

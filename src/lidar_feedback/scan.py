@@ -9,6 +9,8 @@ from itertools import accumulate
 
 Vector = tuple[float, float, float]
 SCAN_PATTERNS = ("bowtie", "raster")
+# The normal Astromount positioning deadband covers AM5N coordinate quantization.
+_START_HEIGHT_TOLERANCE_DEG = 0.01
 
 
 def _finite(name: str, value: float) -> None:
@@ -117,6 +119,14 @@ class Waypoint:
     range_m: float
 
 
+@dataclass(frozen=True, slots=True)
+class _FixedPlan:
+    center: Vector
+    normal: tuple[float, float]
+    waypoints: tuple[Waypoint, ...]
+    aim_upwind: bool
+
+
 def _baseline_axes(config) -> tuple[Vector, Vector, Vector]:
     az = math.radians(config.baseline_azimuth_deg or 0.0)
     el = math.radians(config.baseline_elevation_deg or 0.0)
@@ -151,6 +161,11 @@ def _pointing(position: Vector, lidar: Vector, axes) -> tuple[float, float, floa
     return math.degrees(math.atan2(right, front)), math.degrees(math.atan2(up, horizontal_m)), range_m
 
 
+def _in_forward_half(position, lidar, front) -> bool:
+    offset = tuple(a - b for a, b in zip(position, lidar))
+    return sum(a * b for a, b in zip(front, offset)) > 1e-12 * max(1.0, math.hypot(*offset))
+
+
 def _outlet_height_start(origin, outlet, lidar, axes) -> Vector:
     """Locate the starting ray at the outlet's slant range."""
     if abs(origin[0]) >= 90:
@@ -161,8 +176,11 @@ def _outlet_height_start(origin, outlet, lidar, axes) -> Vector:
     distance = math.dist(lidar, outlet)
     point = tuple(pivot + distance * sum(component * axis for component, axis in zip(ray, coord))
                   for pivot, coord in zip(lidar, zip(*axes)))
-    if point[2] < outlet[2] - 1e-9:
-        raise ValueError("The mount starts below outlet height. Return to the outlet zero before scanning.")
+    height_error = outlet[2] - point[2]
+    tolerance = distance * math.sin(math.radians(_START_HEIGHT_TOLERANCE_DEG))
+    if height_error > tolerance + 1e-9:
+        raise ValueError(f"The mount starts below outlet height by {height_error:.3g} m at the outlet range. "
+                         "Return to the outlet zero before scanning.")
     return point[0], point[1], max(point[2], outlet[2])
 
 
@@ -204,22 +222,13 @@ def _downwind(wind: WindReading) -> tuple[float, float]:
     return -math.sin(bearing), -math.cos(bearing)
 
 
-def _aim_upwind(wind: WindReading, outlet: Vector, lidar: Vector) -> bool:
-    """Choose the upwind mirror when horizontal wind has a component toward the LiDAR."""
-    east, north = _downwind(wind)
-    de, dn = outlet[0] - lidar[0], outlet[1] - lidar[1]
-    return east * de + north * dn < -1e-12 * math.hypot(de, dn)
-
-
 def _scan_direction(wind: WindReading, upwind: bool) -> tuple[float, float]:
     east, north = _downwind(wind)
     return (-east, -north) if upwind else (east, north)
 
 
-def _scan_plane(config: ScanConfig, wind: WindReading, outlet: Vector, lidar: Vector, *, upwind=None):
+def _scan_plane(config: ScanConfig, wind: WindReading, outlet: Vector, lidar: Vector, *, upwind: bool):
     """Return the outlet-height point and horizontal normal of the scan plane."""
-    if upwind is None:
-        upwind = _aim_upwind(wind, outlet, lidar)
     de, dn = _scan_direction(wind, upwind)
     center = outlet[0] + config.downwind_m * de, outlet[1] + config.downwind_m * dn, outlet[2]
     if config.pattern == "bowtie":
@@ -252,19 +261,22 @@ def _scan_positions(config, center, normal):
         yield position
 
 
+def _set_bottom_height(config: ScanConfig, height_m: float) -> ScanConfig:
+    _finite("height_m", height_m)
+    if height_m < 0:
+        raise ValueError("height_m must be nonnegative")
+    bottom = min(config.height_offsets_m)
+    return replace(config, height_offsets_m=tuple(height_m + (height - bottom)
+                                                   for height in config.height_offsets_m))
+
+
 def _lift_scan(config: ScanConfig) -> ScanConfig:
     """Raise the entire pattern to the outlet floor while preserving its height span."""
-    bottom = min(config.height_offsets_m)
-    if bottom >= 0:
-        return config
-    return replace(config, height_offsets_m=tuple(height - bottom for height in config.height_offsets_m))
+    return _set_bottom_height(config, 0.0) if min(config.height_offsets_m) < 0 else config
 
 
-def plan_scan(config: ScanConfig, wind: WindReading) -> tuple[Waypoint, ...]:
-    """Generate a timed bowtie or raster from one wind bearing."""
-    config = _lift_scan(config)
-    outlet, lidar, axes = _site_geometry(config)
-    center, normal = _scan_plane(config, wind, outlet, lidar)
+def _plan_side(config, wind, outlet, lidar, axes, *, upwind):
+    center, normal = _scan_plane(config, wind, outlet, lidar, upwind=upwind)
     waypoints = []
     for position in _scan_positions(config, center, normal):
         azimuth, elevation, range_m = _pointing(position, lidar, axes)
@@ -272,6 +284,25 @@ def plan_scan(config: ScanConfig, wind: WindReading) -> tuple[Waypoint, ...]:
             raise ValueError("the scan crosses the mount's ±180 degree azimuth seam")
         duration = config.segment_duration_s if waypoints else config.approach_duration_s
         waypoints.append(Waypoint(position, azimuth, elevation, duration, range_m))
-    if any(abs(point.azimuth_deg) >= 90 for point in waypoints):
+    if any(not _in_forward_half(point.position_enu_m, lidar, axes[0]) for point in waypoints):
         raise ValueError("The fixed scan extends outside the forward half of the outlet zero.")
-    return tuple(waypoints)
+    return _FixedPlan(center, normal, tuple(waypoints), upwind)
+
+
+def _fixed_plan(config: ScanConfig, wind: WindReading) -> _FixedPlan:
+    config = _lift_scan(config)
+    site = _site_geometry(config)
+    try:
+        return _plan_side(config, wind, *site, upwind=False)
+    except ValueError as downwind_error:
+        if wind.wind_from_deg is None:
+            raise
+        try:
+            return _plan_side(config, wind, *site, upwind=True)
+        except ValueError:
+            raise downwind_error from None
+
+
+def plan_scan(config: ScanConfig, wind: WindReading) -> tuple[Waypoint, ...]:
+    """Generate a timed bowtie or raster from one wind bearing."""
+    return _fixed_plan(config, wind).waypoints

@@ -63,6 +63,7 @@ class FieldPreview:
     fixed_plane: FixedPlane | None = None
     recorded_until_s: float | None = None
     aim_upwind: bool | None = None
+    traverse_height_m: float = 0.0
     mount_samples: tuple[Vector, ...] = ()  # Time, lower joint, upper joint in simulator signs.
     target_samples: tuple[Vector, ...] = ()  # Time, commanded azimuth, commanded elevation.
     wind_samples: tuple[Vector, ...] = ()  # Time, east and north wind velocity.
@@ -80,6 +81,9 @@ class FieldPreview:
         if self.aim_upwind is not None and type(self.aim_upwind) is not bool:
             raise ValueError("aim_upwind must be a boolean.")
         _finite("outlet_height_offset_m", self.outlet_height_offset_m)
+        _finite("traverse_height_m", self.traverse_height_m)
+        if self.traverse_height_m < 0:
+            raise ValueError("Traverse height above the outlet must be nonnegative.")
         if self.recorded_until_s is not None:
             _finite("recorded_until_s", self.recorded_until_s)
             if self.recorded_until_s <= 0:
